@@ -4,11 +4,12 @@ import markdown
 import subprocess
 from PyQt6.QtWidgets import (QApplication, QMainWindow, QTabWidget,
                              QVBoxLayout, QTextBrowser, QLabel, QPushButton,
-                             QWidget, QHBoxLayout, QToolBar, QMessageBox)
-from PyQt6.QtGui import QAction, QIcon, QColor, QPalette
-from PyQt6.QtCore import Qt
+                             QWidget, QHBoxLayout, QToolBar, QMessageBox,
+                             QComboBox)
+from PyQt6.QtGui import QAction, QIcon, QColor, QPalette, QCursor
+from PyQt6.QtCore import Qt, QSettings
 
-def is_dark_mode():
+def is_system_dark():
     palette = QApplication.palette()
     bg = palette.color(QPalette.ColorGroup.Active, QPalette.ColorRole.Window)
     return bg.lightness() < 128
@@ -19,51 +20,13 @@ class MarkdownViewer(QMainWindow):
         self.docs_path = docs_path
         self.tab_file_map = {} # Maps tab index to file path
         
-        self.is_dark = is_dark_mode()
+        # Persistence
+        self.settings = QSettings("Niruthi", "MdView")
         
-        # Theme colors
-        if self.is_dark:
-            self.colors = {
-                'bg_main': '#1e1e1e',
-                'bg_tab_pane': '#252526',
-                'bg_tab': '#2d2d2d',
-                'bg_tab_selected': '#252526',
-                'text_main': '#d4d4d4',
-                'accent': '#007acc',
-                'accent_hover': '#1e90ff',
-                'border': '#333333',
-                'toolbar_bg': '#333333',
-                'toolbar_border': '#252526',
-                'html_bg': '#1e1e1e',
-                'html_text': '#d4d4d4',
-                'code_bg': '#2d2d2d',
-                'pre_bg': '#1e1e1e',
-                'pre_border': '#404040',
-                'blockquote_bg': '#252526',
-                'blockquote_border': '#007acc',
-                'table_row_even': '#252526'
-            }
-        else:
-            self.colors = {
-                'bg_main': '#f5f5f7',
-                'bg_tab_pane': '#ffffff',
-                'bg_tab': '#e1e1e1',
-                'bg_tab_selected': '#ffffff',
-                'text_main': '#1a1a1a',
-                'accent': '#007aff',
-                'accent_hover': '#005bb5',
-                'border': '#d1d1d6',
-                'toolbar_bg': '#ffffff',
-                'toolbar_border': '#d1d1d6',
-                'html_bg': '#ffffff',
-                'html_text': '#1a1a1a',
-                'code_bg': '#f2f2f7',
-                'pre_bg': '#f8f8f8',
-                'pre_border': '#e5e5ea',
-                'blockquote_bg': '#f0f0f5',
-                'blockquote_border': '#007aff',
-                'table_row_even': '#fafafa'
-            }
+        # Theme management
+        self.theme_mode = self.settings.value("theme_mode", "System")
+        self.is_dark = self.get_effective_dark_mode()
+        self.apply_theme_colors()
         
         self.setWindowTitle("MdView - Markdown Viewer")
         self.setWindowIcon(QIcon(os.path.join(os.path.dirname(os.path.dirname(__file__)), "logo.svg")))
@@ -91,6 +54,7 @@ class MarkdownViewer(QMainWindow):
         # Refresh Action
         self.refresh_btn = QPushButton(" ↻ Refresh ")
         self.refresh_btn.setStyleSheet(self.get_btn_style(self.colors['accent'], self.colors['accent_hover']))
+        self.refresh_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.refresh_btn.clicked.connect(self.load_docs)
         self.toolbar.addWidget(self.refresh_btn)
 
@@ -102,6 +66,7 @@ class MarkdownViewer(QMainWindow):
         secondary = self.is_dark and '#e67e22' or '#f39c12'
         secondary_hover = self.is_dark and '#d35400' or '#e67e22'
         self.edit_btn.setStyleSheet(self.get_btn_style(secondary, secondary_hover))
+        self.edit_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.edit_btn.clicked.connect(self.edit_current_file)
         self.toolbar.addWidget(self.edit_btn)
 
@@ -109,9 +74,66 @@ class MarkdownViewer(QMainWindow):
         self.tabs = QTabWidget()
         self.tabs.setDocumentMode(True)
         self.tabs.setTabsClosable(False)
+        self.tabs.setMovable(True)
+        self.tabs.tabBar().tabMoved.connect(self.save_tab_order)
+        self.tabs.currentChanged.connect(self.save_last_tab)
+        self.tabs.tabBar().setCursor(Qt.CursorShape.PointingHandCursor)
         self.layout.addWidget(self.tabs)
         
-        # Style
+        # Theme Selector in Toolbar
+        self.toolbar.addSeparator()
+        self.theme_combo = QComboBox()
+        self.theme_combo.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.theme_combo.addItems(["System", "Light", "Dark"])
+        self.theme_combo.setCurrentText(self.theme_mode)
+        self.theme_combo.currentTextChanged.connect(self.change_theme)
+        self.theme_combo.setStyleSheet(f"""
+            QComboBox {{
+                background: {self.colors['bg_tab']};
+                color: {self.colors['text_main']};
+                border: 1px solid {self.colors['border']};
+                border-radius: 4px;
+                padding: 4px 8px;
+            }}
+        """)
+        self.toolbar.addWidget(self.theme_combo)
+        
+        self.apply_qss()
+        self.load_docs()
+
+    def get_effective_dark_mode(self):
+        if self.theme_mode == "Dark": return True
+        if self.theme_mode == "Light": return False
+        return is_system_dark()
+
+    def apply_theme_colors(self):
+        if self.is_dark:
+            self.colors = {
+                'bg_main': '#1e1e1e', 'bg_tab_pane': '#252526', 'bg_tab': '#2d2d2d',
+                'bg_tab_selected': '#252526', 'text_main': '#d4d4d4', 'accent': '#007acc',
+                'accent_hover': '#1e90ff', 'border': '#333333', 'toolbar_bg': '#333333',
+                'toolbar_border': '#252526', 'html_bg': '#1e1e1e', 'html_text': '#d4d4d4',
+                'code_bg': '#2d2d2d', 'pre_bg': '#1e1e1e', 'pre_border': '#404040',
+                'blockquote_bg': '#252526', 'blockquote_border': '#007acc', 'table_row_even': '#252526'
+            }
+        else:
+            self.colors = {
+                'bg_main': '#f5f5f7', 'bg_tab_pane': '#ffffff', 'bg_tab': '#e1e1e1',
+                'bg_tab_selected': '#ffffff', 'text_main': '#1a1a1a', 'accent': '#007aff',
+                'accent_hover': '#005bb5', 'border': '#d1d1d6', 'toolbar_bg': '#ffffff',
+                'toolbar_border': '#d1d1d6', 'html_bg': '#ffffff', 'html_text': '#1a1a1a',
+                'code_bg': '#f2f2f7', 'pre_bg': '#f8f8f8', 'pre_border': '#e5e5ea',
+                'blockquote_bg': '#f0f0f5', 'blockquote_border': '#007aff', 'table_row_even': '#fafafa'
+            }
+
+    def apply_qss(self):
+        self.toolbar.setStyleSheet(f"""
+            QToolBar {{ 
+                background-color: {self.colors['toolbar_bg']}; 
+                border-bottom: 1px solid {self.colors['toolbar_border']};
+                padding: 8px;
+            }}
+        """)
         self.setStyleSheet(f"""
             QMainWindow {{ background-color: {self.colors['bg_main']}; }}
             QTabWidget::pane {{ 
@@ -137,9 +159,31 @@ class MarkdownViewer(QMainWindow):
             }}
         """)
 
+    def change_theme(self, mode):
+        self.theme_mode = mode
+        self.settings.setValue("theme_mode", mode)
+        self.is_dark = self.get_effective_dark_mode()
+        self.apply_theme_colors()
+        self.apply_qss()
+        # Refresh all open tabs to apply theme
         self.load_docs()
 
-    def get_btn_style(self, color, hover):
+    def save_tab_order(self):
+        order = []
+        for i in range(self.tabs.count()):
+            order.append(self.tabs.tabText(i))
+        self.settings.setValue("tab_order", order)
+
+    def save_last_tab(self, index):
+        if index >= 0:
+            self.settings.setValue("last_tab", self.tabs.tabText(index))
+
+    def get_btn_style(self, color, hover, pressed=None):
+        if not pressed:
+            # Shift bridge to darker for pressed state
+            c = QColor(hover)
+            pressed = c.darker(115).name()
+            
         return f"""
             QPushButton {{
                 background-color: {color};
@@ -150,14 +194,23 @@ class MarkdownViewer(QMainWindow):
                 font-size: 13px;
                 margin-left: 5px;
             }}
-            QPushButton:hover {{ background-color: {hover}; }}
+            QPushButton:hover {{ 
+                background-color: {hover}; 
+            }}
+            QPushButton:pressed {{
+                background-color: {pressed};
+                padding-top: 7px;
+                padding-left: 16px;
+            }}
         """
 
     def load_docs(self):
-        # Remember current tab
+        # Remember current session's tab if this is a refresh
         current_idx = self.tabs.currentIndex()
         current_title = self.tabs.tabText(current_idx) if current_idx >= 0 else None
-
+        
+        # Block signals so we don't overwrite the 'last_tab' setting while rebuilding
+        self.tabs.blockSignals(True)
         self.tabs.clear()
         self.tab_file_map.clear()
         
@@ -165,14 +218,24 @@ class MarkdownViewer(QMainWindow):
             label = QLabel(f"Docs folder not found: {self.docs_path}")
             label.setAlignment(Qt.AlignmentFlag.AlignCenter)
             self.tabs.addTab(label, "Error")
+            self.tabs.blockSignals(False)
             return
 
         files = sorted([f for f in os.listdir(self.docs_path) if f.endswith(".md")])
         
+        # Sort based on saved order
+        saved_order = self.settings.value("tab_order", [])
+        if saved_order:
+            def sort_key(f):
+                try: return saved_order.index(f)
+                except ValueError: return 999
+            files.sort(key=sort_key)
+
         if not files:
             label = QLabel("No .md files found in docs folder.")
             label.setAlignment(Qt.AlignmentFlag.AlignCenter)
             self.tabs.addTab(label, "Info")
+            self.tabs.blockSignals(False)
             return
 
         for filename in files:
@@ -180,12 +243,17 @@ class MarkdownViewer(QMainWindow):
             idx = self.add_tab(filename, file_path)
             self.tab_file_map[idx] = file_path
         
-        # Try to restore current tab
-        if current_title:
+        # Determine which tab to select
+        # Priority: 1. Current session title (refresh) > 2. Settings last_tab (restart)
+        target_tab = current_title or self.settings.value("last_tab")
+        
+        if target_tab:
             for i in range(self.tabs.count()):
-                if self.tabs.tabText(i) == current_title:
+                if self.tabs.tabText(i) == target_tab:
                     self.tabs.setCurrentIndex(i)
                     break
+        
+        self.tabs.blockSignals(False)
 
     def edit_current_file(self):
         current_idx = self.tabs.currentIndex()

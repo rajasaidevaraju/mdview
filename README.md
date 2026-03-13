@@ -1,26 +1,45 @@
-# Markdown Viewer
+# MdView - Modern Markdown Viewer
 
-A simple Python application to view Markdown files in tabs, similar to a web browser.
+A premium, theme-aware Markdown viewer built with Python and PyQt6. Designed for speed, aesthetics, and a seamless documentation experience.
 
-## Features
-- Tabbed interface to view multiple files at once.
-- Renders Markdown as HTML with support for tables and code highlighting.
-- Watcher-friendly (reloads on restart).
+## ✨ Features
+- **Adaptive Dark Mode**: Automatically follows system theme or manual override (Light/Dark/System).
+- **Persistent Settings**: Remembers your theme, the order of your tabs, and the last file you opened.
+- **Draggable Tabs**: Reorder your documentation tabs on the fly.
+- **Premium Styling**: Syntax highlighting for code blocks, clean typography, and professional UI components.
+- **VS Code Integration**: Edit your docs instantly with the "Edit in VS Code" shortcut.
 
-## Setup
-The application uses a local virtual environment (`venv`).
+## 🚀 Installation & Setup
 
-## Desktop Launcher
-The app is integrated with the Ubuntu launcher. You can find it by searching for **MdView** in your applications menu.
+### 1. Environment Setup
+```bash
+# Create and activate virtual environment
+python3 -m venv venv
+source venv/bin/activate
 
-Alternatively, you can run:
+# Install dependencies
+pip install -r requirements.txt
+```
+
+### 2. Ubuntu Desktop Integration
+To create a launcher icon in your Ubuntu app menu, run the following command (using your absolute path):
+
+```bash
+cp "/home/rajasai/niruthi v1/mdview/MdView.desktop" ~/.local/share/applications/
+```
+
+## 🛠️ Usage
+Run the application from the root directory:
+```bash
+python src/main.py
+```
+Or use the provided script:
 ```bash
 ./run.sh
 ```
 
-By default, it looks for a `docs` folder in the current directory.
-You can also specify a custom path:
-
-```bash
-./run.sh /path/to/your/docs
-```
+## 📂 Project Structure
+- `src/main.py`: The core application logic.
+- `docs/`: Your markdown files reside here.
+- `logo.svg`: Premium application icon.
+- `MdView.desktop`: Ubuntu desktop entry configuration.
