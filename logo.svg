@@ -1,0 +1,16 @@
+<svg width="512" height="512" viewBox="0 0 512 512" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="grad1" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" style="stop-color:#2c3e50;stop-opacity:1" />
+      <stop offset="100%" style="stop-color:#34495e;stop-opacity:1" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="128" fill="url(#grad1)"/>
+  <rect x="80" y="80" width="352" height="352" rx="40" stroke="#ecf0f1" stroke-width="16" fill="white" fill-opacity="0.05"/>
+  
+  <!-- Markdown 'M' representation -->
+  <path d="M140 200V312M140 200L190 250L240 200V312" stroke="#3498db" stroke-width="24" stroke-linecap="round" stroke-linejoin="round"/>
+  
+  <!-- Down arrow / document indicator -->
+  <path d="M300 200H380M300 256H380M300 312H340" stroke="#ecf0f1" stroke-width="24" stroke-linecap="round"/>
+</svg>
