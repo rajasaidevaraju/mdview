@@ -376,8 +376,17 @@ class MarkdownViewer(QMainWindow):
             return
 
         try:
-            # Launch detected editor with the file
-            subprocess.Popen([self.editor_cmd, file_path])
+            # Construct command with flags to force focus/new window
+            cmd = [self.editor_cmd]
+            if self.editor_cmd == "gnome-text-editor":
+                cmd.append("--new-window")
+            elif self.editor_cmd == "code":
+                cmd.append("-n")
+            
+            cmd.append(file_path)
+            
+            # Launch detected editor
+            subprocess.Popen(cmd)
         except FileNotFoundError:
             QMessageBox.critical(self, "Error", f"Editor '{self.editor_cmd}' not found. Please ensure it's in your PATH.")
         except Exception as e:
