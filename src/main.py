@@ -8,6 +8,7 @@ from PyQt6.QtWidgets import (QApplication, QMainWindow, QTabWidget,
                              QComboBox)
 from PyQt6.QtGui import QAction, QIcon, QColor, QPalette, QCursor
 from PyQt6.QtCore import Qt, QSettings
+import shutil
 
 def is_system_dark():
     palette = QApplication.palette()
@@ -28,8 +29,9 @@ class MarkdownViewer(QMainWindow):
         self.is_dark = self.get_effective_dark_mode()
         self.apply_theme_colors()
         
-        self.setWindowTitle("MdView - Markdown Viewer")
-        self.setWindowIcon(QIcon(os.path.join(os.path.dirname(os.path.dirname(__file__)), "logo.svg")))
+        self.icon_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), "logo.svg")
+        self.setWindowTitle("Markdown Viewer")
+        self.setWindowIcon(QIcon(self.icon_path))
         self.resize(1100, 800)
 
         # Main Layout
@@ -51,17 +53,26 @@ class MarkdownViewer(QMainWindow):
         """)
         self.addToolBar(Qt.ToolBarArea.TopToolBarArea, self.toolbar)
 
-        # Refresh Action
-        self.refresh_btn = QPushButton(" ↻ Refresh ")
+        self.refresh_btn = QPushButton("Refresh")
         self.refresh_btn.setStyleSheet(self.get_btn_style(self.colors['accent'], self.colors['accent_hover']))
         self.refresh_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.refresh_btn.clicked.connect(self.load_docs)
         self.toolbar.addWidget(self.refresh_btn)
 
-        self.toolbar.addSeparator()
+        # Spacer
+        spacer1 = QWidget()
+        spacer1.setFixedWidth(10)
+        self.toolbar.addWidget(spacer1)
+
+        # Detect Editor
+        self.editor_cmd = "code"
+        self.editor_name = "VS Code"
+        if shutil.which("gnome-text-editor"):
+            self.editor_cmd = "gnome-text-editor"
+            self.editor_name = "Text Editor"
 
         # Edit Action
-        self.edit_btn = QPushButton(" ✎ Edit in VS Code ")
+        self.edit_btn = QPushButton(f"Edit in {self.editor_name}")
         # Using a secondary color for Edit button
         secondary = self.is_dark and '#e67e22' or '#f39c12'
         secondary_hover = self.is_dark and '#d35400' or '#e67e22'
@@ -81,21 +92,25 @@ class MarkdownViewer(QMainWindow):
         self.layout.addWidget(self.tabs)
         
         # Theme Selector in Toolbar
-        self.toolbar.addSeparator()
+        spacer2 = QWidget()
+        spacer2.setFixedWidth(10)
+        self.toolbar.addWidget(spacer2)
+        
         self.theme_combo = QComboBox()
         self.theme_combo.setCursor(Qt.CursorShape.PointingHandCursor)
         self.theme_combo.addItems(["System", "Light", "Dark"])
         self.theme_combo.setCurrentText(self.theme_mode)
         self.theme_combo.currentTextChanged.connect(self.change_theme)
-        self.theme_combo.setStyleSheet(f"""
-            QComboBox {{
-                background: {self.colors['bg_tab']};
-                color: {self.colors['text_main']};
-                border: 1px solid {self.colors['border']};
-                border-radius: 4px;
-                padding: 4px 8px;
-            }}
-        """)
+        
+        # Add a custom arrow indicator with dynamic color
+        self.theme_layout = QHBoxLayout(self.theme_combo)
+        self.theme_layout.setContentsMargins(0, 0, 10, 0)
+        self.theme_layout.addStretch()
+        self.arrow_label = QLabel("▼")
+        self.arrow_label.setStyleSheet(f"color: {self.colors['text_main']}; font-size: 8px; border: none; background: transparent;")
+        self.arrow_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.theme_layout.addWidget(self.arrow_label)
+        
         self.toolbar.addWidget(self.theme_combo)
         
         self.apply_qss()
@@ -127,18 +142,85 @@ class MarkdownViewer(QMainWindow):
             }
 
     def apply_qss(self):
+        sb_handle = self.is_dark and '#555555' or '#bdc3c7'
+        sb_hover = self.is_dark and '#777777' or '#95a5a6'
+        
         self.toolbar.setStyleSheet(f"""
             QToolBar {{ 
                 background-color: {self.colors['toolbar_bg']}; 
-                border-bottom: 1px solid {self.colors['toolbar_border']};
+                border: none;
                 padding: 8px;
             }}
         """)
         self.setStyleSheet(f"""
+            QToolBar::separator {{
+                width: 0px;
+                background: none;
+                border: none;
+            }}
+            
             QMainWindow {{ background-color: {self.colors['bg_main']}; }}
+            
+            /* Modern ComboBox */
+            QComboBox {{
+                background: {self.colors['bg_tab']};
+                color: {self.colors['text_main']};
+                border: 1px solid {self.colors['border']};
+                border-radius: 6px;
+                padding: 5px 30px 5px 15px;
+                min-width: 100px;
+                max-width: 130px;
+            }}
+            QComboBox:hover {{
+                border-color: {self.colors['accent']};
+            }}
+            QComboBox::drop-down {{
+                border: none;
+            }}
+            QComboBox::down-arrow {{
+                image: none;
+            }}
+            
+            QComboBox QAbstractItemView {{
+                background-color: {self.colors['bg_tab_pane']};
+                color: {self.colors['text_main']};
+                selection-background-color: {self.colors['accent']};
+                selection-color: white;
+                border: 1px solid {self.colors['border']};
+                outline: none;
+            }}
+
+            /* ScrollBar Styling */
+            QScrollBar:vertical {{
+                border: none;
+                background: {self.colors['bg_main']};
+                width: 12px;
+                margin: 0px;
+            }}
+            QScrollBar::handle:vertical {{
+                background: {sb_handle};
+                min-height: 30px;
+                border-radius: 6px;
+                margin: 2px;
+            }}
+            QScrollBar::handle:vertical:hover {{
+                background: {sb_hover};
+            }}
+            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
+                height: 0px;
+            }}
+            QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{
+                background: none;
+            }}
+
+            /* Tabs */
             QTabWidget::pane {{ 
-                border-top: 2px solid {self.colors['accent']}; 
+                border: none;
                 background: {self.colors['bg_tab_pane']}; 
+                margin-top: 0px;
+            }}
+            QTabBar {{
+                border: none;
             }}
             QTabBar::tab {{ 
                 background: {self.colors['bg_tab']}; 
@@ -147,15 +229,33 @@ class MarkdownViewer(QMainWindow):
                 border-top-left-radius: 6px;
                 border-top-right-radius: 6px;
                 color: {self.colors['text_main']};
-                font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+                border: none;
+            }}
+            
+            /* Context Menu & Selection */
+            QMenu {{
+                background-color: {self.colors['bg_tab_pane']};
+                border: 1px solid {self.colors['border']};
+                color: {self.colors['text_main']};
+            }}
+            QMenu::item {{
+                padding: 5px 25px 5px 20px;
+            }}
+            QMenu::item:selected {{
+                background-color: {self.colors['accent']};
+                color: white;
+            }}
+            QTextBrowser {{
+                selection-background-color: {self.colors['accent']};
+                selection-color: white;
             }}
             QTabBar::tab:selected {{ 
                 background: {self.colors['bg_tab_selected']}; 
-                border-bottom: 2px solid {self.colors['accent']};
                 font-weight: bold;
+                border: none;
             }}
             QTabBar::tab:hover:!selected {{ 
-                background: {self.is_dark and '#3d3d3d' or '#eeeeee'}; 
+                background: {self.is_dark and '#3d3d3d' or '#dee2e6'}; 
             }}
         """)
 
@@ -165,6 +265,8 @@ class MarkdownViewer(QMainWindow):
         self.is_dark = self.get_effective_dark_mode()
         self.apply_theme_colors()
         self.apply_qss()
+        # Update arrow color
+        self.arrow_label.setStyleSheet(f"color: {self.colors['text_main']}; font-size: 8px; border: none; background: transparent;")
         # Refresh all open tabs to apply theme
         self.load_docs()
 
@@ -188,6 +290,7 @@ class MarkdownViewer(QMainWindow):
             QPushButton {{
                 background-color: {color};
                 color: white;
+                border: none;
                 border-radius: 4px;
                 padding: 6px 15px;
                 font-weight: bold;
@@ -240,7 +343,9 @@ class MarkdownViewer(QMainWindow):
 
         for filename in files:
             file_path = os.path.join(self.docs_path, filename)
-            idx = self.add_tab(filename, file_path)
+            # Remove .md extension for display
+            display_title = filename[:-3] if filename.lower().endswith(".md") else filename
+            idx = self.add_tab(display_title, file_path)
             self.tab_file_map[idx] = file_path
         
         # Determine which tab to select
@@ -264,10 +369,10 @@ class MarkdownViewer(QMainWindow):
             return
 
         try:
-            # Launch VS Code with the file
-            subprocess.Popen(["code", file_path])
+            # Launch detected editor with the file
+            subprocess.Popen([self.editor_cmd, file_path])
         except FileNotFoundError:
-            QMessageBox.critical(self, "Error", "VS Code ('code') command not found. Please ensure it's in your PATH.")
+            QMessageBox.critical(self, "Error", f"Editor '{self.editor_cmd}' not found. Please ensure it's in your PATH.")
         except Exception as e:
             QMessageBox.critical(self, "Error", f"Failed to launch VS Code: {e}")
 
@@ -448,13 +553,13 @@ class MarkdownViewer(QMainWindow):
         browser.setOpenExternalLinks(True)
         # Smooth scrolling
         browser.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        browser.verticalScrollBar().setCursor(Qt.CursorShape.PointingHandCursor)
 
         return self.tabs.addTab(browser, title)
 
 def main():
     app = QApplication(sys.argv)
     app.setApplicationName("mdview")
-    app.setApplicationDisplayName("MdView")
     app.setDesktopFileName("mdview")
     
     # Docs path
