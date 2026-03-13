@@ -213,13 +213,25 @@ class MarkdownViewer(QMainWindow):
 
         # Convert to HTML
         try:
-            html_content = markdown.markdown(
-                md_content, 
-                extensions=['extra', 'codehilite', 'toc']
-            )
+            md = markdown.Markdown(extensions=[
+                'fenced_code',
+                'codehilite',
+                'tables',
+                'toc',
+                'extra',
+                'nl2br'
+            ])
+            html_content = md.convert(md_content)
         except Exception as e:
             html_content = f"<h1>Error rendering markdown</h1><p>{e}</p><pre>{md_content}</pre>"
         
+        # Syntax Highlight Colors
+        kw = self.is_dark and '#569cd6' or '#0033bb'
+        st = self.is_dark and '#ce9178' or '#003366'
+        nm = self.is_dark and '#b5cea8' or '#c03131'
+        op = self.is_dark and '#d4d4d4' or '#333333'
+        fn = self.is_dark and '#dcdcaa' or '#006699'
+
         # Premium CSS for the content
         html_style = f"""
         <style>
@@ -245,7 +257,7 @@ class MarkdownViewer(QMainWindow):
                 padding: 3px 6px; 
                 border-radius: 4px; 
                 font-family: 'Consolas', monospace;
-                color: {self.is_dark and '#ff79c6' or '#e83e8c'};
+                color: {self.is_dark and '#4ec9b0' or '#476582'};
             }}
             h1, h2, h3, h4, h5, h6 {{ 
                 color: {self.is_dark and '#ffffff' or '#1a252f'}; 
@@ -270,6 +282,69 @@ class MarkdownViewer(QMainWindow):
                 font-style: italic;
             }}
             img {{ max-width: 100%; height: auto; border-radius: 8px; margin: 20px 0; }}
+            
+            /* Syntax Highlighting */
+            .codehilite .hll {{ background-color: #ffffcc }}
+            .codehilite .c {{ color: #60a0b0; font-style: italic }}
+            .codehilite .err {{ border: 1px solid #FF0000 }}
+            .codehilite .k {{ color: {kw}; font-weight: bold }}
+            .codehilite .o {{ color: {op} }}
+            .codehilite .cm {{ color: #60a0b0; font-style: italic }}
+            .codehilite .cp {{ color: #007020 }}
+            .codehilite .c1 {{ color: #60a0b0; font-style: italic }}
+            .codehilite .cs {{ color: #60a0b0; background-color: #fff0f0 }}
+            .codehilite .gd {{ background-color: #A00000; color: #ffffff }}
+            .codehilite .ge {{ font-style: italic }}
+            .codehilite .gr {{ color: #FF0000 }}
+            .codehilite .gh {{ color: #000080; font-weight: bold }}
+            .codehilite .gi {{ background-color: #00A000; color: #ffffff }}
+            .codehilite .go {{ color: #888888 }}
+            .codehilite .gp {{ color: #c65d09; font-weight: bold }}
+            .codehilite .gs {{ font-weight: bold }}
+            .codehilite .gu {{ color: #800080; font-weight: bold }}
+            .codehilite .gt {{ color: #0044DD }}
+            .codehilite .kc {{ color: {kw}; font-weight: bold }}
+            .codehilite .kd {{ color: {kw}; font-weight: bold }}
+            .codehilite .kn {{ color: {kw}; font-weight: bold }}
+            .codehilite .kp {{ color: {kw} }}
+            .codehilite .kr {{ color: {kw}; font-weight: bold }}
+            .codehilite .kt {{ color: #902000 }}
+            .codehilite .m {{ color: {nm} }}
+            .codehilite .s {{ color: {st} }}
+            .codehilite .na {{ color: #4070a0 }}
+            .codehilite .nb {{ color: {kw} }}
+            .codehilite .nc {{ color: #0e84b5; font-weight: bold }}
+            .codehilite .no {{ color: #60add5 }}
+            .codehilite .nd {{ color: #555555; font-weight: bold }}
+            .codehilite .ni {{ color: #d55537; font-weight: bold }}
+            .codehilite .ne {{ color: #007020 }}
+            .codehilite .nf {{ color: {fn} }}
+            .codehilite .nl {{ color: #0020a0; font-weight: bold }}
+            .codehilite .nn {{ color: #0e84b5; font-weight: bold }}
+            .codehilite .nt {{ color: #062873; font-weight: bold }}
+            .codehilite .nv {{ color: #bb60d5 }}
+            .codehilite .ow {{ color: #007020; font-weight: bold }}
+            .codehilite .w {{ color: #bbbbbb }}
+            .codehilite .mf {{ color: {nm} }}
+            .codehilite .mh {{ color: {nm} }}
+            .codehilite .mi {{ color: {nm} }}
+            .codehilite .mo {{ color: {nm} }}
+            .codehilite .sb {{ color: {st} }}
+            .codehilite .sc {{ color: {st} }}
+            .codehilite .sd {{ color: {st}; font-style: italic }}
+            .codehilite .s2 {{ color: {st} }}
+            .codehilite .se {{ color: #bb6622; font-weight: bold }}
+            .codehilite .sh {{ color: {st} }}
+            .codehilite .si {{ color: #70a0d0; font-style: italic }}
+            .codehilite .sx {{ color: #007020 }}
+            .codehilite .sr {{ color: #235388 }}
+            .codehilite .s1 {{ color: {st} }}
+            .codehilite .ss {{ color: #517918 }}
+            .codehilite .bp {{ color: #007020 }}
+            .codehilite .vc {{ color: #bb60d5 }}
+            .codehilite .vg {{ color: #bb60d5 }}
+            .codehilite .vi {{ color: #bb60d5 }}
+            .codehilite .il {{ color: {nm} }}
         </style>
         """
         
