@@ -15,6 +15,13 @@ def is_system_dark():
     bg = palette.color(QPalette.ColorGroup.Active, QPalette.ColorRole.Window)
     return bg.lightness() < 128
 
+class MarkdownBrowser(QTextBrowser):
+    def contextMenuEvent(self, event):
+        menu = self.createStandardContextMenu(event.pos())
+        for action in menu.actions():
+            action.setIcon(QIcon())
+        menu.exec(event.globalPos())
+
 class MarkdownViewer(QMainWindow):
     def __init__(self, docs_path):
         super().__init__()
@@ -239,7 +246,7 @@ class MarkdownViewer(QMainWindow):
                 color: {self.colors['text_main']};
             }}
             QMenu::item {{
-                padding: 5px 25px 5px 20px;
+                padding: 5px 25px 5px 10px;
             }}
             QMenu::item:selected {{
                 background-color: {self.colors['accent']};
@@ -547,7 +554,7 @@ class MarkdownViewer(QMainWindow):
         final_html = html_style + html_content
 
         # Create widget
-        browser = QTextBrowser()
+        browser = MarkdownBrowser()
         browser.setStyleSheet(f"background-color: {self.colors['html_bg']}; border: none;")
         browser.setHtml(final_html)
         browser.setOpenExternalLinks(True)
