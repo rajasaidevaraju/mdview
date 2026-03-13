@@ -114,7 +114,6 @@ class MarkdownViewer(QMainWindow):
         self.toolbar.addWidget(self.theme_combo)
         
         self.apply_qss()
-        self.fix_combo_popup()
         self.load_docs()
 
     def get_effective_dark_mode(self):
@@ -141,34 +140,6 @@ class MarkdownViewer(QMainWindow):
                 'code_bg': '#e9ecef', 'pre_bg': '#ffffff', 'pre_border': '#dee2e6',
                 'blockquote_bg': '#f1f3f5', 'blockquote_border': '#007aff', 'table_row_even': '#eff2f5'
             }
-
-    def fix_combo_popup(self):
-        """Fix the system-themed bars in the QComboBox dropdown popup."""
-        bg_color = QColor(self.colors['bg_tab_pane'])
-        
-        # Limit visible items to exact count to avoid empty space
-        self.theme_combo.setMaxVisibleItems(self.theme_combo.count())
-        
-        view = self.theme_combo.view()
-        view.setAutoFillBackground(True)
-        
-        # Set palette on the list view
-        palette = view.palette()
-        palette.setColor(QPalette.ColorRole.Base, bg_color)
-        palette.setColor(QPalette.ColorRole.Window, bg_color)
-        view.setPalette(palette)
-        
-        # Remove the native frame from the popup container
-        popup = view.window()
-        if popup:
-            popup.setWindowFlags(
-                Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint | Qt.WindowType.NoDropShadowWindowHint
-            )
-            popup.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, False)
-            popup.setAutoFillBackground(True)
-            popup_palette = popup.palette()
-            popup_palette.setColor(QPalette.ColorRole.Window, bg_color)
-            popup.setPalette(popup_palette)
 
     def apply_qss(self):
         sb_handle = self.is_dark and '#555555' or '#bdc3c7'
@@ -330,7 +301,6 @@ class MarkdownViewer(QMainWindow):
         self.is_dark = self.get_effective_dark_mode()
         self.apply_theme_colors()
         self.apply_qss()
-        self.fix_combo_popup()
         # Update arrow color
         self.arrow_label.setStyleSheet(f"color: {self.colors['text_main']}; font-size: 8px; border: none; background: transparent;")
         # Refresh all open tabs to apply theme
