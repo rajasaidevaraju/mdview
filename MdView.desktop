@@ -6,5 +6,6 @@ Icon=/home/rajasai/niruthi v1/mdview/logo.svg
 Path=/home/rajasai/niruthi v1/mdview
 Type=Application
 Terminal=false
+StartupWMClass=mdview
 Categories=Development;TextEditor;Utility;
 Keywords=Markdown;Viewer;Docs;

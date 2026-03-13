@@ -5,14 +5,65 @@ import subprocess
 from PyQt6.QtWidgets import (QApplication, QMainWindow, QTabWidget,
                              QVBoxLayout, QTextBrowser, QLabel, QPushButton,
                              QWidget, QHBoxLayout, QToolBar, QMessageBox)
-from PyQt6.QtGui import QAction, QIcon
+from PyQt6.QtGui import QAction, QIcon, QColor, QPalette
 from PyQt6.QtCore import Qt
+
+def is_dark_mode():
+    palette = QApplication.palette()
+    bg = palette.color(QPalette.ColorGroup.Active, QPalette.ColorRole.Window)
+    return bg.lightness() < 128
 
 class MarkdownViewer(QMainWindow):
     def __init__(self, docs_path):
         super().__init__()
         self.docs_path = docs_path
         self.tab_file_map = {} # Maps tab index to file path
+        
+        self.is_dark = is_dark_mode()
+        
+        # Theme colors
+        if self.is_dark:
+            self.colors = {
+                'bg_main': '#1e1e1e',
+                'bg_tab_pane': '#252526',
+                'bg_tab': '#2d2d2d',
+                'bg_tab_selected': '#252526',
+                'text_main': '#d4d4d4',
+                'accent': '#007acc',
+                'accent_hover': '#1e90ff',
+                'border': '#333333',
+                'toolbar_bg': '#333333',
+                'toolbar_border': '#252526',
+                'html_bg': '#1e1e1e',
+                'html_text': '#d4d4d4',
+                'code_bg': '#2d2d2d',
+                'pre_bg': '#1e1e1e',
+                'pre_border': '#404040',
+                'blockquote_bg': '#252526',
+                'blockquote_border': '#007acc',
+                'table_row_even': '#252526'
+            }
+        else:
+            self.colors = {
+                'bg_main': '#f5f5f7',
+                'bg_tab_pane': '#ffffff',
+                'bg_tab': '#e1e1e1',
+                'bg_tab_selected': '#ffffff',
+                'text_main': '#1a1a1a',
+                'accent': '#007aff',
+                'accent_hover': '#005bb5',
+                'border': '#d1d1d6',
+                'toolbar_bg': '#ffffff',
+                'toolbar_border': '#d1d1d6',
+                'html_bg': '#ffffff',
+                'html_text': '#1a1a1a',
+                'code_bg': '#f2f2f7',
+                'pre_bg': '#f8f8f8',
+                'pre_border': '#e5e5ea',
+                'blockquote_bg': '#f0f0f5',
+                'blockquote_border': '#007aff',
+                'table_row_even': '#fafafa'
+            }
         
         self.setWindowTitle("MdView - Markdown Viewer")
         self.setWindowIcon(QIcon(os.path.join(os.path.dirname(os.path.dirname(__file__)), "logo.svg")))
@@ -28,18 +79,18 @@ class MarkdownViewer(QMainWindow):
         # Toolbar
         self.toolbar = QToolBar("Main Toolbar")
         self.toolbar.setMovable(False)
-        self.toolbar.setStyleSheet("""
-            QToolBar { 
-                background-color: #2c3e50; 
-                border-bottom: 1px solid #1a252f;
+        self.toolbar.setStyleSheet(f"""
+            QToolBar {{ 
+                background-color: {self.colors['toolbar_bg']}; 
+                border-bottom: 1px solid {self.colors['toolbar_border']};
                 padding: 8px;
-            }
+            }}
         """)
         self.addToolBar(Qt.ToolBarArea.TopToolBarArea, self.toolbar)
 
         # Refresh Action
         self.refresh_btn = QPushButton(" ↻ Refresh ")
-        self.refresh_btn.setStyleSheet(self.get_btn_style("#3498db", "#2980b9"))
+        self.refresh_btn.setStyleSheet(self.get_btn_style(self.colors['accent'], self.colors['accent_hover']))
         self.refresh_btn.clicked.connect(self.load_docs)
         self.toolbar.addWidget(self.refresh_btn)
 
@@ -47,7 +98,10 @@ class MarkdownViewer(QMainWindow):
 
         # Edit Action
         self.edit_btn = QPushButton(" ✎ Edit in VS Code ")
-        self.edit_btn.setStyleSheet(self.get_btn_style("#e67e22", "#d35400"))
+        # Using a secondary color for Edit button
+        secondary = self.is_dark and '#e67e22' or '#f39c12'
+        secondary_hover = self.is_dark and '#d35400' or '#e67e22'
+        self.edit_btn.setStyleSheet(self.get_btn_style(secondary, secondary_hover))
         self.edit_btn.clicked.connect(self.edit_current_file)
         self.toolbar.addWidget(self.edit_btn)
 
@@ -58,24 +112,29 @@ class MarkdownViewer(QMainWindow):
         self.layout.addWidget(self.tabs)
         
         # Style
-        self.setStyleSheet("""
-            QMainWindow { background-color: #ecf0f1; }
-            QTabWidget::pane { border-top: 2px solid #3498db; background: white; }
-            QTabBar::tab { 
-                background: #d5dbdb; 
+        self.setStyleSheet(f"""
+            QMainWindow {{ background-color: {self.colors['bg_main']}; }}
+            QTabWidget::pane {{ 
+                border-top: 2px solid {self.colors['accent']}; 
+                background: {self.colors['bg_tab_pane']}; 
+            }}
+            QTabBar::tab {{ 
+                background: {self.colors['bg_tab']}; 
                 padding: 12px 25px; 
                 margin-right: 2px;
-                border-top-left-radius: 4px;
-                border-top-right-radius: 4px;
-                color: #2c3e50;
-                font-family: 'Segoe UI', sans-serif;
-            }
-            QTabBar::tab:selected { 
-                background: #FFFFFF; 
-                border-bottom: 3px solid #3498db;
+                border-top-left-radius: 6px;
+                border-top-right-radius: 6px;
+                color: {self.colors['text_main']};
+                font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+            }}
+            QTabBar::tab:selected {{ 
+                background: {self.colors['bg_tab_selected']}; 
+                border-bottom: 2px solid {self.colors['accent']};
                 font-weight: bold;
-            }
-            QTabBar::tab:hover:!selected { background: #e5e8e8; }
+            }}
+            QTabBar::tab:hover:!selected {{ 
+                background: {self.is_dark and '#3d3d3d' or '#eeeeee'}; 
+            }}
         """)
 
         self.load_docs()
@@ -162,55 +221,55 @@ class MarkdownViewer(QMainWindow):
             html_content = f"<h1>Error rendering markdown</h1><p>{e}</p><pre>{md_content}</pre>"
         
         # Premium CSS for the content
-        html_style = """
+        html_style = f"""
         <style>
-            body { 
+            body {{ 
                 font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-                color: #2c3e50; 
+                color: {self.colors['html_text']}; 
                 line-height: 1.7; 
                 padding: 40px; 
                 max-width: 900px;
                 margin: 0 auto;
-                background-color: white;
-            }
-            pre { 
-                background: #f8f9fa; 
+                background-color: {self.colors['html_bg']};
+            }}
+            pre {{ 
+                background: {self.colors['pre_bg']}; 
                 padding: 20px; 
                 border-radius: 8px; 
                 overflow-x: auto; 
-                border: 1px solid #e9ecef;
+                border: 1px solid {self.colors['pre_border']};
                 font-family: 'Fira Code', 'Consolas', monospace;
-            }
-            code { 
-                background: #f1f3f5; 
+            }}
+            code {{ 
+                background: {self.colors['code_bg']}; 
                 padding: 3px 6px; 
                 border-radius: 4px; 
                 font-family: 'Consolas', monospace;
-                color: #e83e8c;
-            }
-            h1, h2, h3, h4, h5, h6 { 
-                color: #1a252f; 
+                color: {self.is_dark and '#ff79c6' or '#e83e8c'};
+            }}
+            h1, h2, h3, h4, h5, h6 {{ 
+                color: {self.is_dark and '#ffffff' or '#1a252f'}; 
                 margin-top: 1.8em; 
                 margin-bottom: 0.8em;
                 font-weight: 700;
-            }
-            h1 { font-size: 2.5em; border-bottom: 2px solid #3498db; padding-bottom: 15px; }
-            h2 { font-size: 1.8em; border-bottom: 1px solid #eee; padding-bottom: 8px; }
-            table { border-collapse: collapse; width: 100%; margin: 30px 0; border-radius: 8px; overflow: hidden; box-shadow: 0 0 20px rgba(0,0,0,0.05); }
-            th, td { border: 1px solid #f1f3f5; padding: 12px 15px; text-align: left; }
-            th { background-color: #3498db; color: white; font-weight: 600; text-transform: uppercase; font-size: 0.9em; }
-            tr:nth-child(even) { background-color: #f8f9fa; }
-            a { color: #3498db; text-decoration: none; font-weight: 500; }
-            a:hover { text-decoration: underline; color: #2980b9; }
-            blockquote { 
-                border-left: 5px solid #3498db; 
+            }}
+            h1 {{ font-size: 2.5em; border-bottom: 2px solid {self.colors['accent']}; padding-bottom: 15px; }}
+            h2 {{ font-size: 1.8em; border-bottom: 1px solid {self.is_dark and '#333' or '#eee'}; padding-bottom: 8px; }}
+            table {{ border-collapse: collapse; width: 100%; margin: 30px 0; border-radius: 8px; overflow: hidden; box-shadow: 0 0 20px rgba(0,0,0,0.05); }}
+            th, td {{ border: 1px solid {self.is_dark and '#333' or '#f1f3f5'}; padding: 12px 15px; text-align: left; }}
+            th {{ background-color: {self.colors['accent']}; color: white; font-weight: 600; text-transform: uppercase; font-size: 0.9em; }}
+            tr:nth-child(even) {{ background-color: {self.colors['table_row_even']}; }}
+            a {{ color: {self.colors['accent']}; text-decoration: none; font-weight: 500; }}
+            a:hover {{ text-decoration: underline; color: {self.colors['accent_hover']}; }}
+            blockquote {{ 
+                border-left: 5px solid {self.colors['accent']}; 
                 padding: 10px 20px; 
-                background: #f8fbff; 
-                color: #5d6d7e; 
+                background: {self.colors['blockquote_bg']}; 
+                color: {self.is_dark and '#999' or '#5d6d7e'}; 
                 margin: 20px 0;
                 font-style: italic;
-            }
-            img { max-width: 100%; height: auto; border-radius: 8px; margin: 20px 0; }
+            }}
+            img {{ max-width: 100%; height: auto; border-radius: 8px; margin: 20px 0; }}
         </style>
         """
         
@@ -218,6 +277,7 @@ class MarkdownViewer(QMainWindow):
 
         # Create widget
         browser = QTextBrowser()
+        browser.setStyleSheet(f"background-color: {self.colors['html_bg']}; border: none;")
         browser.setHtml(final_html)
         browser.setOpenExternalLinks(True)
         # Smooth scrolling
@@ -227,7 +287,9 @@ class MarkdownViewer(QMainWindow):
 
 def main():
     app = QApplication(sys.argv)
-    app.setApplicationName("MdView")
+    app.setApplicationName("mdview")
+    app.setApplicationDisplayName("MdView")
+    app.setDesktopFileName("mdview")
     
     # Docs path
     # Use the first argument if provided, else default to 'docs' in current dir
