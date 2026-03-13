@@ -51,13 +51,6 @@ class MarkdownViewer(QMainWindow):
         # Toolbar
         self.toolbar = QToolBar("Main Toolbar")
         self.toolbar.setMovable(False)
-        self.toolbar.setStyleSheet(f"""
-            QToolBar {{ 
-                background-color: {self.colors['toolbar_bg']}; 
-                border-bottom: 1px solid {self.colors['toolbar_border']};
-                padding: 8px;
-            }}
-        """)
         self.addToolBar(Qt.ToolBarArea.TopToolBarArea, self.toolbar)
 
         self.refresh_btn = QPushButton("Refresh")
@@ -121,6 +114,7 @@ class MarkdownViewer(QMainWindow):
         self.toolbar.addWidget(self.theme_combo)
         
         self.apply_qss()
+        self.fix_combo_popup()
         self.load_docs()
 
     def get_effective_dark_mode(self):
@@ -148,25 +142,54 @@ class MarkdownViewer(QMainWindow):
                 'blockquote_bg': '#f1f3f5', 'blockquote_border': '#007aff', 'table_row_even': '#eff2f5'
             }
 
+    def fix_combo_popup(self):
+        """Fix the system-themed bars in the QComboBox dropdown popup."""
+        bg_color = QColor(self.colors['bg_tab_pane'])
+        
+        # Limit visible items to exact count to avoid empty space
+        self.theme_combo.setMaxVisibleItems(self.theme_combo.count())
+        
+        view = self.theme_combo.view()
+        view.setAutoFillBackground(True)
+        
+        # Set palette on the list view
+        palette = view.palette()
+        palette.setColor(QPalette.ColorRole.Base, bg_color)
+        palette.setColor(QPalette.ColorRole.Window, bg_color)
+        view.setPalette(palette)
+        
+        # Remove the native frame from the popup container
+        popup = view.window()
+        if popup:
+            popup.setWindowFlags(
+                Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint | Qt.WindowType.NoDropShadowWindowHint
+            )
+            popup.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, False)
+            popup.setAutoFillBackground(True)
+            popup_palette = popup.palette()
+            popup_palette.setColor(QPalette.ColorRole.Window, bg_color)
+            popup.setPalette(popup_palette)
+
     def apply_qss(self):
         sb_handle = self.is_dark and '#555555' or '#bdc3c7'
         sb_hover = self.is_dark and '#777777' or '#95a5a6'
         
-        self.toolbar.setStyleSheet(f"""
+        self.setStyleSheet(f"""
             QToolBar {{ 
                 background-color: {self.colors['toolbar_bg']}; 
                 border: none;
                 padding: 8px;
             }}
-        """)
-        self.setStyleSheet(f"""
-            QToolBar::separator {{
-                width: 0px;
-                background: none;
-                border: none;
+            QMainWindow {{ 
+                background-color: {self.colors['bg_main']}; 
             }}
             
-            QMainWindow {{ background-color: {self.colors['bg_main']}; }}
+            QMainWindow::separator {{
+                width: 0px;
+                height: 0px;
+                margin: 0px;
+                padding: 0px;
+            }}
             
             /* Modern ComboBox */
             QComboBox {{
@@ -196,6 +219,16 @@ class MarkdownViewer(QMainWindow):
                 border: 1px solid {self.colors['border']};
                 outline: none;
             }}
+            QComboBox QAbstractItemView::item {{
+                padding: 6px 15px;
+                margin: 0px;
+                background-color: {self.colors['bg_tab_pane']};
+                color: {self.colors['text_main']};
+            }}
+            QComboBox QAbstractItemView::item:selected {{
+                background-color: {self.colors['accent']};
+                color: white;
+            }}
 
             /* ScrollBar Styling */
             QScrollBar:vertical {{
@@ -220,7 +253,32 @@ class MarkdownViewer(QMainWindow):
                 background: none;
             }}
 
+            QScrollBar:horizontal {{
+                border: none;
+                background: {self.colors['bg_main']};
+                height: 12px;
+                margin: 0px;
+            }}
+            QScrollBar::handle:horizontal {{
+                background: {sb_handle};
+                min-width: 30px;
+                border-radius: 6px;
+                margin: 2px;
+            }}
+            QScrollBar::handle:horizontal:hover {{
+                background: {sb_hover};
+            }}
+            QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{
+                width: 0px;
+            }}
+            QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {{
+                background: none;
+            }}
+
             /* Tabs */
+            QTabWidget {{
+                border: none;
+            }}
             QTabWidget::pane {{ 
                 border: none;
                 background: {self.colors['bg_tab_pane']}; 
@@ -272,6 +330,7 @@ class MarkdownViewer(QMainWindow):
         self.is_dark = self.get_effective_dark_mode()
         self.apply_theme_colors()
         self.apply_qss()
+        self.fix_combo_popup()
         # Update arrow color
         self.arrow_label.setStyleSheet(f"color: {self.colors['text_main']}; font-size: 8px; border: none; background: transparent;")
         # Refresh all open tabs to apply theme
@@ -569,7 +628,9 @@ class MarkdownViewer(QMainWindow):
         browser.setOpenExternalLinks(True)
         # Smooth scrolling
         browser.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        browser.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         browser.verticalScrollBar().setCursor(Qt.CursorShape.PointingHandCursor)
+        browser.horizontalScrollBar().setCursor(Qt.CursorShape.PointingHandCursor)
 
         return self.tabs.addTab(browser, title)
 
