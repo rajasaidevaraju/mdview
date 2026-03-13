@@ -118,12 +118,12 @@ class MarkdownViewer(QMainWindow):
             }
         else:
             self.colors = {
-                'bg_main': '#f5f5f7', 'bg_tab_pane': '#ffffff', 'bg_tab': '#e1e1e1',
-                'bg_tab_selected': '#ffffff', 'text_main': '#1a1a1a', 'accent': '#007aff',
-                'accent_hover': '#005bb5', 'border': '#d1d1d6', 'toolbar_bg': '#ffffff',
-                'toolbar_border': '#d1d1d6', 'html_bg': '#ffffff', 'html_text': '#1a1a1a',
-                'code_bg': '#f2f2f7', 'pre_bg': '#f8f8f8', 'pre_border': '#e5e5ea',
-                'blockquote_bg': '#f0f0f5', 'blockquote_border': '#007aff', 'table_row_even': '#fafafa'
+                'bg_main': '#e9ecef', 'bg_tab_pane': '#ffffff', 'bg_tab': '#dee2e6',
+                'bg_tab_selected': '#ffffff', 'text_main': '#212529', 'accent': '#007aff',
+                'accent_hover': '#005bb5', 'border': '#adb5bd', 'toolbar_bg': '#ffffff',
+                'toolbar_border': '#adb5bd', 'html_bg': '#f8f9fa', 'html_text': '#212529',
+                'code_bg': '#e9ecef', 'pre_bg': '#ffffff', 'pre_border': '#dee2e6',
+                'blockquote_bg': '#f1f3f5', 'blockquote_border': '#007aff', 'table_row_even': '#eff2f5'
             }
 
     def apply_qss(self):
@@ -312,6 +312,9 @@ class MarkdownViewer(QMainWindow):
                 margin: 0 auto;
                 background-color: {self.colors['html_bg']};
             }}
+            p, li, strong, b, ul, ol, span {{
+                color: {self.colors['html_text']};
+            }}
             pre {{ 
                 background: {self.colors['pre_bg']}; 
                 padding: 20px; 
@@ -333,11 +336,31 @@ class MarkdownViewer(QMainWindow):
                 margin-bottom: 0.8em;
                 font-weight: 700;
             }}
-            h1 {{ font-size: 2.5em; border-bottom: 2px solid {self.colors['accent']}; padding-bottom: 15px; }}
-            h2 {{ font-size: 1.8em; border-bottom: 1px solid {self.is_dark and '#333' or '#eee'}; padding-bottom: 8px; }}
-            table {{ border-collapse: collapse; width: 100%; margin: 30px 0; border-radius: 8px; overflow: hidden; box-shadow: 0 0 20px rgba(0,0,0,0.05); }}
-            th, td {{ border: 1px solid {self.is_dark and '#333' or '#f1f3f5'}; padding: 12px 15px; text-align: left; }}
-            th {{ background-color: {self.colors['accent']}; color: white; font-weight: 600; text-transform: uppercase; font-size: 0.9em; }}
+            h1 {{ font-size: 2.5em; border-bottom: 3px solid {self.colors['accent']}; padding-bottom: 15px; }}
+            h2 {{ font-size: 1.8em; border-bottom: 1px solid {self.is_dark and '#333' or '#e2e8f0'}; padding-bottom: 8px; }}
+            
+            /* Tables */
+            table {{ 
+                border-collapse: collapse; 
+                width: 100%; 
+                margin: 30px 0; 
+                border: 2px solid {self.is_dark and '#444' or '#ced4da'};
+                border-radius: 12px;
+                background-color: {self.colors['html_bg']};
+            }}
+            th, td {{ 
+                padding: 12px 15px; 
+                text-align: left; 
+                color: {self.colors['html_text']};
+                border: 1px solid {self.is_dark and '#444' or '#ced4da'};
+            }}
+            th {{ 
+                background-color: {self.is_dark and '#2d2d2d' or '#f1f3f5'}; 
+                color: {self.is_dark and '#ffffff' or '#1a252f'}; 
+                font-weight: 700; 
+                text-transform: uppercase; 
+                font-size: 0.85em; 
+            }}
             tr:nth-child(even) {{ background-color: {self.colors['table_row_even']}; }}
             a {{ color: {self.colors['accent']}; text-decoration: none; font-weight: 500; }}
             a:hover {{ text-decoration: underline; color: {self.colors['accent_hover']}; }}
