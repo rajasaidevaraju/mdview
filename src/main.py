@@ -5,9 +5,11 @@ import subprocess
 from PyQt6.QtWidgets import (QApplication, QMainWindow, QTabWidget,
                              QVBoxLayout, QTextBrowser, QLabel, QPushButton,
                              QWidget, QHBoxLayout, QToolBar, QMessageBox,
-                             QComboBox)
-from PyQt6.QtGui import QAction, QIcon, QColor, QPalette, QCursor
-from PyQt6.QtCore import Qt, QSettings
+                             QComboBox, QLineEdit, QGraphicsOpacityEffect)
+from PyQt6.QtGui import (QAction, QIcon, QColor, QPalette, QCursor,
+                         QShortcut, QKeySequence, QTextDocument, QTextCursor)
+from PyQt6.QtCore import (Qt, QSettings, QFileSystemWatcher, QTimer,
+                          QPropertyAnimation)
 import shutil
 
 def is_system_dark():
@@ -16,18 +18,107 @@ def is_system_dark():
     return bg.lightness() < 128
 
 class MarkdownBrowser(QTextBrowser):
+    def __init__(self, file_path=None):
+        super().__init__()
+        self.file_path = file_path
+        self.rendered = False
+        self.mtime = None
+        self._press_pos = None
+
     def contextMenuEvent(self, event):
         menu = self.createStandardContextMenu(event.pos())
         for action in menu.actions():
             action.setIcon(QIcon())
         menu.exec(event.globalPos())
 
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._press_pos = event.position().toPoint()
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        super().mouseReleaseEvent(event)
+        # Copy inline code on a plain click (not a drag-selection)
+        if (event.button() == Qt.MouseButton.LeftButton
+                and self._press_pos is not None
+                and (event.position().toPoint() - self._press_pos).manhattanLength() < 4
+                and not self.textCursor().hasSelection()):
+            code = self._inline_code_at(event.position().toPoint())
+            clipboard = QApplication.clipboard()
+            if code and clipboard is not None:
+                clipboard.setText(code)
+                self._show_copied_toast(event.position().toPoint())
+        self._press_pos = None
+
+    def _inline_code_at(self, pos):
+        cursor = self.cursorForPosition(pos)
+        block = cursor.block()
+        # <pre> blocks (fenced code) render with non-breakable lines —
+        # only inline code inside normal paragraphs should click-copy
+        if block.blockFormat().nonBreakableLines():
+            return None
+        it = block.begin()
+        while not it.atEnd():
+            frag = it.fragment()
+            if frag.contains(cursor.position()) or frag.contains(cursor.position() - 1):
+                fmt = frag.charFormat()
+                if fmt.isAnchor():
+                    return None
+                # Inline code is monospace with a char-level background;
+                # fenced code blocks carry their background on the block,
+                # so they don't match here
+                families = [str(f).lower() for f in (fmt.fontFamilies() or [])]
+                is_mono = any('consolas' in f or 'mono' in f or 'fira' in f for f in families)
+                if is_mono and fmt.background().style() != Qt.BrushStyle.NoBrush:
+                    return frag.text()
+                return None
+            it += 1
+        return None
+
+    def _show_copied_toast(self, pos):
+        viewport = self.viewport()
+        if viewport is None:
+            return
+        toast = QLabel("Copied!", viewport)
+        toast.setStyleSheet("""
+            background-color: #323232;
+            color: #ffffff;
+            border-radius: 6px;
+            padding: 4px 10px;
+            font-size: 12px;
+            font-weight: bold;
+        """)
+        toast.adjustSize()
+        x = min(max(pos.x() + 12, 0), viewport.width() - toast.width() - 4)
+        y = max(pos.y() - toast.height() - 8, 4)
+        toast.move(x, y)
+        toast.show()
+
+        effect = QGraphicsOpacityEffect(toast)
+        toast.setGraphicsEffect(effect)
+        fade = QPropertyAnimation(effect, b"opacity", toast)
+        fade.setStartValue(1.0)
+        fade.setEndValue(0.0)
+        fade.setDuration(400)
+        fade.finished.connect(toast.deleteLater)
+        QTimer.singleShot(800, fade.start)
+
 class MarkdownViewer(QMainWindow):
     def __init__(self, docs_path):
         super().__init__()
         self.docs_path = docs_path
-        self.tab_file_map = {} # Maps tab index to file path
-        
+
+        # Shared markdown converter, reset between files
+        self.md = markdown.Markdown(extensions=[
+            'fenced_code',
+            'codehilite',
+            'tables',
+            'toc',
+            'extra',
+            'nl2br'
+        ])
+        self._html_style = None
+
         # Persistence
         self.settings = QSettings("Niruthi", "MdView")
         
@@ -81,15 +172,57 @@ class MarkdownViewer(QMainWindow):
         self.edit_btn.clicked.connect(self.edit_current_file)
         self.toolbar.addWidget(self.edit_btn)
 
+        # Search Bar (Ctrl+F)
+        self.search_bar = QWidget()
+        self.search_bar.setObjectName("searchBar")
+        search_layout = QHBoxLayout(self.search_bar)
+        search_layout.setContentsMargins(10, 6, 10, 6)
+        search_layout.setSpacing(5)
+        self.search_input = QLineEdit()
+        self.search_input.setPlaceholderText("Find in document…")
+        self.search_input.setMaximumWidth(350)
+        self.search_input.textChanged.connect(self.on_search_text_changed)
+        self.search_input.returnPressed.connect(self.find_next)
+        search_layout.addWidget(self.search_input)
+        for text, slot, tip in (("▲", self.find_prev, "Previous match (Shift+F3)"),
+                                ("▼", self.find_next, "Next match (F3)"),
+                                ("✕", self.hide_search, "Close (Esc)")):
+            btn = QPushButton(text)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setToolTip(tip)
+            btn.clicked.connect(slot)
+            search_layout.addWidget(btn)
+        search_layout.addStretch()
+        self.search_bar.hide()
+        self.layout.addWidget(self.search_bar)
+
         # Tabs
         self.tabs = QTabWidget()
         self.tabs.setDocumentMode(True)
         self.tabs.setTabsClosable(False)
         self.tabs.setMovable(True)
         self.tabs.tabBar().tabMoved.connect(self.save_tab_order)
-        self.tabs.currentChanged.connect(self.save_last_tab)
+        self.tabs.currentChanged.connect(self.on_tab_changed)
         self.tabs.tabBar().setCursor(Qt.CursorShape.PointingHandCursor)
         self.layout.addWidget(self.tabs)
+
+        # File watcher for auto-refresh; changes are debounced since editors
+        # often fire several events per save
+        self.watcher = QFileSystemWatcher(self)
+        self.watcher.directoryChanged.connect(self.on_dir_changed)
+        self.watcher.fileChanged.connect(self.on_file_changed)
+        self._fs_timer = QTimer(self)
+        self._fs_timer.setSingleShot(True)
+        self._fs_timer.setInterval(250)
+        self._fs_timer.timeout.connect(self.handle_fs_change)
+        self._dir_dirty = False
+        self._dirty_files = set()
+
+        # Shortcuts
+        QShortcut(QKeySequence.StandardKey.Find, self, self.show_search)
+        QShortcut(QKeySequence(Qt.Key.Key_Escape), self, self.hide_search)
+        QShortcut(QKeySequence(Qt.Key.Key_F3), self, self.find_next)
+        QShortcut(QKeySequence("Shift+F3"), self, self.find_prev)
         
         # Theme Selector in Toolbar
         spacer2 = QWidget()
@@ -285,6 +418,33 @@ class MarkdownViewer(QMainWindow):
                 selection-background-color: {self.colors['accent']};
                 selection-color: white;
             }}
+
+            /* Search Bar */
+            #searchBar {{
+                background-color: {self.colors['toolbar_bg']};
+                border-bottom: 1px solid {self.colors['border']};
+            }}
+            #searchBar QLineEdit {{
+                background: {self.colors['bg_tab']};
+                color: {self.colors['text_main']};
+                border: 1px solid {self.colors['border']};
+                border-radius: 4px;
+                padding: 4px 10px;
+            }}
+            #searchBar QLineEdit:focus {{
+                border-color: {self.colors['accent']};
+            }}
+            #searchBar QPushButton {{
+                background: transparent;
+                color: {self.colors['text_main']};
+                border: none;
+                border-radius: 4px;
+                padding: 4px 8px;
+                font-weight: bold;
+            }}
+            #searchBar QPushButton:hover {{
+                background: {self.colors['bg_tab']};
+            }}
             QTabBar::tab:selected {{ 
                 background: {self.colors['bg_tab_selected']}; 
                 font-weight: bold;
@@ -303,8 +463,13 @@ class MarkdownViewer(QMainWindow):
         self.apply_qss()
         # Update arrow color
         self.arrow_label.setStyleSheet(f"color: {self.colors['text_main']}; font-size: 8px; border: none; background: transparent;")
-        # Refresh all open tabs to apply theme
-        self.load_docs()
+        # Invalidate cached CSS and mark tabs for lazy re-render
+        self._html_style = None
+        for i in range(self.tabs.count()):
+            widget = self.tabs.widget(i)
+            if isinstance(widget, MarkdownBrowser):
+                widget.rendered = False
+        self.render_tab(self.tabs.currentIndex(), preserve_scroll=True)
 
     def save_tab_order(self):
         order = []
@@ -315,6 +480,105 @@ class MarkdownViewer(QMainWindow):
     def save_last_tab(self, index):
         if index >= 0:
             self.settings.setValue("last_tab", self.tabs.tabText(index))
+
+    def on_tab_changed(self, index):
+        self.save_last_tab(index)
+        self.render_tab(index)
+
+    # --- Search ---
+
+    def show_search(self):
+        self.search_bar.show()
+        self.search_input.setFocus()
+        self.search_input.selectAll()
+
+    def hide_search(self):
+        if not self.search_bar.isVisible():
+            return
+        self.search_bar.hide()
+        browser = self.tabs.currentWidget()
+        if isinstance(browser, MarkdownBrowser):
+            browser.setFocus()
+
+    def on_search_text_changed(self, text):
+        browser = self.tabs.currentWidget()
+        if not isinstance(browser, MarkdownBrowser):
+            return
+        # Restart the search from the start of the current selection so
+        # typing more letters extends the current match instead of skipping it
+        cursor = browser.textCursor()
+        cursor.setPosition(cursor.selectionStart())
+        browser.setTextCursor(cursor)
+        if text:
+            self._find(backward=False)
+
+    def find_next(self):
+        self._find(backward=False)
+
+    def find_prev(self):
+        self._find(backward=True)
+
+    def _find(self, backward):
+        text = self.search_input.text()
+        browser = self.tabs.currentWidget()
+        if not text or not isinstance(browser, MarkdownBrowser):
+            return
+        flags = QTextDocument.FindFlag.FindBackward if backward else QTextDocument.FindFlag(0)
+        if not browser.find(text, flags):
+            # Wrap around
+            original = browser.textCursor()
+            browser.moveCursor(QTextCursor.MoveOperation.End if backward
+                               else QTextCursor.MoveOperation.Start)
+            if not browser.find(text, flags):
+                browser.setTextCursor(original)
+
+    # --- Auto-refresh ---
+
+    def on_dir_changed(self, path):
+        self._dir_dirty = True
+        self._fs_timer.start()
+
+    def on_file_changed(self, path):
+        self._dirty_files.add(path)
+        self._fs_timer.start()
+
+    def handle_fs_change(self):
+        dirty_files = self._dirty_files
+        self._dirty_files = set()
+        dir_dirty = self._dir_dirty
+        self._dir_dirty = False
+
+        if dir_dirty:
+            try:
+                current = {os.path.join(self.docs_path, f)
+                           for f in os.listdir(self.docs_path) if f.endswith(".md")}
+            except OSError:
+                current = set()
+            open_files = {self.tabs.widget(i).file_path for i in range(self.tabs.count())
+                          if isinstance(self.tabs.widget(i), MarkdownBrowser)}
+            if current != open_files:
+                self.load_docs()
+                return
+
+        for i in range(self.tabs.count()):
+            browser = self.tabs.widget(i)
+            if not isinstance(browser, MarkdownBrowser):
+                continue
+            changed = browser.file_path in dirty_files
+            if not changed and dir_dirty and browser.rendered:
+                # Editors that save by replacing the file only reliably
+                # trigger directoryChanged, so fall back to mtime
+                try:
+                    changed = os.path.getmtime(browser.file_path) != browser.mtime
+                except OSError:
+                    changed = False
+            if changed:
+                # Re-add the path: the watcher drops files that were replaced
+                if os.path.exists(browser.file_path) and browser.file_path not in self.watcher.files():
+                    self.watcher.addPath(browser.file_path)
+                browser.rendered = False
+                if i == self.tabs.currentIndex():
+                    self.render_tab(i, preserve_scroll=True)
 
     def get_btn_style(self, color, hover, pressed=None):
         if not pressed:
@@ -351,8 +615,15 @@ class MarkdownViewer(QMainWindow):
         # Block signals so we don't overwrite the 'last_tab' setting while rebuilding
         self.tabs.blockSignals(True)
         self.tabs.clear()
-        self.tab_file_map.clear()
-        
+
+        # Re-arm the file watcher from scratch
+        if self.watcher.files():
+            self.watcher.removePaths(self.watcher.files())
+        if self.watcher.directories():
+            self.watcher.removePaths(self.watcher.directories())
+        if os.path.exists(self.docs_path):
+            self.watcher.addPath(self.docs_path)
+
         if not os.path.exists(self.docs_path):
             label = QLabel(f"Docs folder not found: {self.docs_path}")
             label.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -381,9 +652,9 @@ class MarkdownViewer(QMainWindow):
             file_path = os.path.join(self.docs_path, filename)
             # Remove .md extension for display
             display_title = filename[:-3] if filename.lower().endswith(".md") else filename
-            idx = self.add_tab(display_title, file_path)
-            self.tab_file_map[idx] = file_path
-        
+            self.add_tab(display_title, file_path)
+            self.watcher.addPath(file_path)
+
         # Determine which tab to select
         # Priority: 1. Current session title (refresh) > 2. Settings last_tab (restart)
         target_tab = current_title or self.settings.value("last_tab")
@@ -393,13 +664,14 @@ class MarkdownViewer(QMainWindow):
                 if self.tabs.tabText(i) == target_tab:
                     self.tabs.setCurrentIndex(i)
                     break
-        
+
         self.tabs.blockSignals(False)
+        # Signals were blocked during the rebuild, so render the visible tab now
+        self.render_tab(self.tabs.currentIndex())
 
     def edit_current_file(self):
-        current_idx = self.tabs.currentIndex()
-        file_path = self.tab_file_map.get(current_idx)
-        
+        file_path = getattr(self.tabs.currentWidget(), "file_path", None)
+
         if not file_path:
             QMessageBox.warning(self, "Error", "No file associated with this tab.")
             return
@@ -422,27 +694,46 @@ class MarkdownViewer(QMainWindow):
             QMessageBox.critical(self, "Error", f"Failed to launch VS Code: {e}")
 
     def add_tab(self, title, file_path):
-        # Read content
+        # Create the browser without rendering; content is converted lazily
+        # the first time the tab is shown (see render_tab)
+        browser = MarkdownBrowser(file_path)
+        browser.setStyleSheet(f"background-color: {self.colors['html_bg']}; border: none;")
+        browser.setOpenExternalLinks(True)
+        browser.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        browser.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        browser.verticalScrollBar().setCursor(Qt.CursorShape.PointingHandCursor)
+        browser.horizontalScrollBar().setCursor(Qt.CursorShape.PointingHandCursor)
+        return self.tabs.addTab(browser, title)
+
+    def render_tab(self, index, preserve_scroll=False):
+        browser = self.tabs.widget(index)
+        if not isinstance(browser, MarkdownBrowser) or browser.rendered:
+            return
+
         try:
-            with open(file_path, "r", encoding="utf-8") as f:
+            browser.mtime = os.path.getmtime(browser.file_path)
+            with open(browser.file_path, "r", encoding="utf-8") as f:
                 md_content = f.read()
         except Exception as e:
             md_content = f"# Error\nCould not read file: {e}"
 
-        # Convert to HTML
         try:
-            md = markdown.Markdown(extensions=[
-                'fenced_code',
-                'codehilite',
-                'tables',
-                'toc',
-                'extra',
-                'nl2br'
-            ])
-            html_content = md.convert(md_content)
+            self.md.reset()
+            html_content = self.md.convert(md_content)
         except Exception as e:
             html_content = f"<h1>Error rendering markdown</h1><p>{e}</p><pre>{md_content}</pre>"
-        
+
+        scroll_pos = browser.verticalScrollBar().value() if preserve_scroll else 0
+        browser.setStyleSheet(f"background-color: {self.colors['html_bg']}; border: none;")
+        browser.setHtml(self.get_html_style() + html_content)
+        if preserve_scroll:
+            browser.verticalScrollBar().setValue(scroll_pos)
+        browser.rendered = True
+
+    def get_html_style(self):
+        if self._html_style is not None:
+            return self._html_style
+
         # Syntax Highlight Colors
         kw = self.is_dark and '#569cd6' or '#0033bb'
         st = self.is_dark and '#ce9178' or '#003366'
@@ -588,21 +879,9 @@ class MarkdownViewer(QMainWindow):
             .codehilite .il {{ color: {nm} }}
         </style>
         """
-        
-        final_html = html_style + html_content
 
-        # Create widget
-        browser = MarkdownBrowser()
-        browser.setStyleSheet(f"background-color: {self.colors['html_bg']}; border: none;")
-        browser.setHtml(final_html)
-        browser.setOpenExternalLinks(True)
-        # Smooth scrolling
-        browser.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-        browser.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-        browser.verticalScrollBar().setCursor(Qt.CursorShape.PointingHandCursor)
-        browser.horizontalScrollBar().setCursor(Qt.CursorShape.PointingHandCursor)
-
-        return self.tabs.addTab(browser, title)
+        self._html_style = html_style
+        return self._html_style
 
 def main():
     app = QApplication(sys.argv)
