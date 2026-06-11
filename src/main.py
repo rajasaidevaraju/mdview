@@ -5,9 +5,11 @@ import subprocess
 from PyQt6.QtWidgets import (QApplication, QMainWindow, QTabWidget,
                              QVBoxLayout, QTextBrowser, QLabel, QPushButton,
                              QWidget, QHBoxLayout, QToolBar, QMessageBox,
-                             QComboBox, QLineEdit, QGraphicsOpacityEffect)
+                             QComboBox, QLineEdit, QGraphicsOpacityEffect,
+                             QSizePolicy, QTextEdit)
 from PyQt6.QtGui import (QAction, QIcon, QColor, QPalette, QCursor,
-                         QShortcut, QKeySequence, QTextDocument, QTextCursor)
+                         QShortcut, QKeySequence, QTextDocument, QTextCursor,
+                         QTextCharFormat)
 from PyQt6.QtCore import (Qt, QSettings, QFileSystemWatcher, QTimer,
                           QPropertyAnimation)
 import shutil
@@ -24,12 +26,58 @@ class MarkdownBrowser(QTextBrowser):
         self.rendered = False
         self.mtime = None
         self._press_pos = None
+        self._hover_frag = None
+        self.code_hover_color = "#007acc"
 
     def contextMenuEvent(self, event):
         menu = self.createStandardContextMenu(event.pos())
         for action in menu.actions():
             action.setIcon(QIcon())
         menu.exec(event.globalPos())
+
+    def mouseMoveEvent(self, event):
+        # The base class resets the cursor (I-beam / hand over links) on
+        # every move, so re-apply the pointer when hovering copyable code
+        super().mouseMoveEvent(event)
+        if not event.buttons():
+            viewport = self.viewport()
+            if viewport is None:
+                return
+            pos = event.position().toPoint()
+            frag = self._inline_code_at(pos)
+            self._set_code_highlight(frag)
+            if frag is not None:
+                viewport.setCursor(Qt.CursorShape.PointingHandCursor)
+            elif not self.anchorAt(pos):
+                # Links keep the hand cursor set by the base class
+                viewport.setCursor(Qt.CursorShape.IBeamCursor)
+
+    def leaveEvent(self, event):
+        self._set_code_highlight(None)
+        super().leaveEvent(event)
+
+    def _set_code_highlight(self, frag):
+        # Highlight the hovered inline-code span so it's clear which
+        # one a click will copy
+        if frag is None:
+            if self._hover_frag is not None:
+                self.setExtraSelections([])
+                self._hover_frag = None
+            return
+        key = (frag.position(), frag.length())
+        if key == self._hover_frag:
+            return
+        self._hover_frag = key
+        cursor = self.textCursor()
+        cursor.setPosition(frag.position())
+        cursor.setPosition(frag.position() + frag.length(), QTextCursor.MoveMode.KeepAnchor)
+        fmt = QTextCharFormat()
+        fmt.setBackground(QColor(self.code_hover_color))
+        fmt.setForeground(QColor("#ffffff"))
+        selection = QTextEdit.ExtraSelection()
+        selection.cursor = cursor
+        selection.format = fmt
+        self.setExtraSelections([selection])
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
@@ -43,10 +91,10 @@ class MarkdownBrowser(QTextBrowser):
                 and self._press_pos is not None
                 and (event.position().toPoint() - self._press_pos).manhattanLength() < 4
                 and not self.textCursor().hasSelection()):
-            code = self._inline_code_at(event.position().toPoint())
+            frag = self._inline_code_at(event.position().toPoint())
             clipboard = QApplication.clipboard()
-            if code and clipboard is not None:
-                clipboard.setText(code)
+            if frag is not None and clipboard is not None:
+                clipboard.setText(frag.text())
                 self._show_copied_toast(event.position().toPoint())
         self._press_pos = None
 
@@ -70,7 +118,7 @@ class MarkdownBrowser(QTextBrowser):
                 families = [str(f).lower() for f in (fmt.fontFamilies() or [])]
                 is_mono = any('consolas' in f or 'mono' in f or 'fira' in f for f in families)
                 if is_mono and fmt.background().style() != Qt.BrushStyle.NoBrush:
-                    return frag.text()
+                    return frag
                 return None
             it += 1
         return None
@@ -198,7 +246,7 @@ class MarkdownViewer(QMainWindow):
 
         # Tabs
         self.tabs = QTabWidget()
-        self.tabs.setDocumentMode(True)
+        self.tabs.setDocumentMode(False)
         self.tabs.setTabsClosable(False)
         self.tabs.setMovable(True)
         self.tabs.tabBar().tabMoved.connect(self.save_tab_order)
@@ -224,9 +272,9 @@ class MarkdownViewer(QMainWindow):
         QShortcut(QKeySequence(Qt.Key.Key_F3), self, self.find_next)
         QShortcut(QKeySequence("Shift+F3"), self, self.find_prev)
         
-        # Theme Selector in Toolbar
+        # Theme Selector pinned to the right edge of the toolbar
         spacer2 = QWidget()
-        spacer2.setFixedWidth(10)
+        spacer2.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         self.toolbar.addWidget(spacer2)
         
         self.theme_combo = QComboBox()
@@ -279,10 +327,11 @@ class MarkdownViewer(QMainWindow):
         sb_hover = self.is_dark and '#777777' or '#95a5a6'
         
         self.setStyleSheet(f"""
-            QToolBar {{ 
-                background-color: {self.colors['toolbar_bg']}; 
+            QToolBar {{
+                background-color: {self.colors['toolbar_bg']};
                 border: none;
-                padding: 8px;
+                border-bottom: 1px solid {self.colors['border']};
+                padding: 8px 12px;
             }}
             QMainWindow {{ 
                 background-color: {self.colors['bg_main']}; 
@@ -379,26 +428,29 @@ class MarkdownViewer(QMainWindow):
                 background: none;
             }}
 
-            /* Tabs */
+            /* Tabs — flat strip with an accent underline on the active tab */
             QTabWidget {{
                 border: none;
             }}
-            QTabWidget::pane {{ 
+            QTabWidget::pane {{
                 border: none;
-                background: {self.colors['bg_tab_pane']}; 
+                border-top: 1px solid {self.colors['border']};
+                background: {self.colors['bg_tab_pane']};
                 margin-top: 0px;
             }}
             QTabBar {{
                 border: none;
             }}
-            QTabBar::tab {{ 
-                background: {self.colors['bg_tab']}; 
-                padding: 12px 25px; 
-                margin-right: 2px;
-                border-top-left-radius: 6px;
-                border-top-right-radius: 6px;
-                color: {self.colors['text_main']};
+            QTabBar::tab {{
+                background: transparent;
+                padding: 11px 22px;
+                margin: 0px 4px 0px 0px;
+                color: {self.is_dark and '#9a9a9a' or '#6c757d'};
                 border: none;
+                border-bottom: 3px solid transparent;
+            }}
+            QTabBar::tab:first {{
+                margin-left: 8px;
             }}
             
             /* Context Menu & Selection */
@@ -445,13 +497,16 @@ class MarkdownViewer(QMainWindow):
             #searchBar QPushButton:hover {{
                 background: {self.colors['bg_tab']};
             }}
-            QTabBar::tab:selected {{ 
-                background: {self.colors['bg_tab_selected']}; 
+            QTabBar::tab:selected {{
+                background: transparent;
+                color: {self.colors['accent']};
                 font-weight: bold;
-                border: none;
+                border-bottom: 3px solid {self.colors['accent']};
             }}
-            QTabBar::tab:hover:!selected {{ 
-                background: {self.is_dark and '#3d3d3d' or '#dee2e6'}; 
+            QTabBar::tab:hover:!selected {{
+                background: transparent;
+                color: {self.colors['text_main']};
+                border-bottom: 3px solid {self.is_dark and '#3d3d3d' or '#ced4da'};
             }}
         """)
 
@@ -591,19 +646,17 @@ class MarkdownViewer(QMainWindow):
                 background-color: {color};
                 color: white;
                 border: none;
-                border-radius: 4px;
-                padding: 6px 15px;
+                border-radius: 6px;
+                padding: 7px 16px;
                 font-weight: bold;
                 font-size: 13px;
                 margin-left: 5px;
             }}
-            QPushButton:hover {{ 
-                background-color: {hover}; 
+            QPushButton:hover {{
+                background-color: {hover};
             }}
             QPushButton:pressed {{
                 background-color: {pressed};
-                padding-top: 7px;
-                padding-left: 16px;
             }}
         """
 
@@ -627,6 +680,7 @@ class MarkdownViewer(QMainWindow):
         if not os.path.exists(self.docs_path):
             label = QLabel(f"Docs folder not found: {self.docs_path}")
             label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            label.setStyleSheet(f"color: {self.colors['text_main']}; font-size: 15px;")
             self.tabs.addTab(label, "Error")
             self.tabs.blockSignals(False)
             return
@@ -644,6 +698,7 @@ class MarkdownViewer(QMainWindow):
         if not files:
             label = QLabel("No .md files found in docs folder.")
             label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            label.setStyleSheet(f"color: {self.colors['text_main']}; font-size: 15px;")
             self.tabs.addTab(label, "Info")
             self.tabs.blockSignals(False)
             return
@@ -724,6 +779,7 @@ class MarkdownViewer(QMainWindow):
             html_content = f"<h1>Error rendering markdown</h1><p>{e}</p><pre>{md_content}</pre>"
 
         scroll_pos = browser.verticalScrollBar().value() if preserve_scroll else 0
+        browser.code_hover_color = self.colors['accent']
         browser.setStyleSheet(f"background-color: {self.colors['html_bg']}; border: none;")
         browser.setHtml(self.get_html_style() + html_content)
         if preserve_scroll:
