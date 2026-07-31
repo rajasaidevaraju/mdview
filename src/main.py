@@ -13,6 +13,11 @@ from PyQt6.QtGui import (QAction, QIcon, QColor, QPalette, QCursor,
 from PyQt6.QtCore import (Qt, QSettings, QFileSystemWatcher, QTimer,
                           QPropertyAnimation)
 import shutil
+try:
+    from setproctitle import setproctitle
+    setproctitle("MdView")
+except ImportError:
+    pass
 
 def is_system_dark():
     palette = QApplication.palette()
@@ -529,7 +534,11 @@ class MarkdownViewer(QMainWindow):
     def save_tab_order(self):
         order = []
         for i in range(self.tabs.count()):
-            order.append(self.tabs.tabText(i))
+            widget = self.tabs.widget(i)
+            if isinstance(widget, MarkdownBrowser) and widget.file_path:
+                order.append(os.path.basename(widget.file_path))
+            else:
+                order.append(self.tabs.tabText(i))
         self.settings.setValue("tab_order", order)
 
     def save_last_tab(self, index):
@@ -691,8 +700,12 @@ class MarkdownViewer(QMainWindow):
         saved_order = self.settings.value("tab_order", [])
         if saved_order:
             def sort_key(f):
-                try: return saved_order.index(f)
-                except ValueError: return 999
+                display_title = f[:-3] if f.lower().endswith(".md") else f
+                if f in saved_order:
+                    return saved_order.index(f)
+                if display_title in saved_order:
+                    return saved_order.index(display_title)
+                return 999
             files.sort(key=sort_key)
 
         if not files:
