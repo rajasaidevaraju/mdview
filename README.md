@@ -9,6 +9,8 @@ A premium, theme-aware Markdown viewer built with Python and PyQt6. Designed for
 - **Premium Styling**: Syntax highlighting for code blocks, clean typography, and professional UI components.
 - **Built-in Editor**: Edit any doc in place (Ctrl+E) with markdown syntax highlighting, save with Ctrl+S, and see the rendered view update instantly. Unsaved tabs are marked with a •.
 - **Editor Conveniences**: Tab/Shift+Tab indent or unindent the selected lines; typing `` ` ``, `"`, `'`, `*`, `_`, `(`, `[` or `{` with text selected wraps it instead of replacing it.
+- **Archive**: Tuck the document you are reading away without deleting it — it leaves the tab bar but stays in `docs/`. The toolbar's Archive button confirms first, since it acts on whichever tab is open; **Ctrl+Shift+A** and a tab's right-click menu name their target already and archive straight away.
+- **Archive Drawer**: The strip along the bottom edge reports how many documents are archived; click it or press **Ctrl+Shift+B** to open a drawer that lists them beside their fully rendered contents, so you can read an archived document without unarchiving it. Unarchive brings the selected one back as a tab (double-clicking an entry does the same). The list lives in `docs/.mdview-archive.json`, so it travels with your documents; entries whose file has left the folder are dropped automatically.
 - **New Documents**: Ctrl+N opens an empty tab; saving it writes the file into `docs/`. Dismiss one with its ✕ or Ctrl+W — if it has unsaved text you are asked to save, discard, or keep editing.
 
 ## 🚀 Installation & Setup
@@ -50,6 +52,8 @@ Or use the provided script:
 - `src/mdview/highlighter.py`: Markdown syntax highlighting for the editor.
 - `src/mdview/render.py`: HTML post-processing (alternating table row shading).
 - `src/mdview/dialogs.py`: Themed dialogs (unsaved changes).
+- `src/mdview/archive.py`: The archive list, read from and written to `docs/.mdview-archive.json`.
+- `src/mdview/archive_panel.py`: The archive's bottom strip and its drawer (list + rendered preview).
 - `src/mdview/icons.py`: SVG icons rendered through Qt's SVG module.
 - `src/mdview/search.py`: The find-in-document bar (works in both views).
 - `src/mdview/watcher.py`: Debounced file-system watching of the docs folder.

@@ -7,10 +7,14 @@ from PyQt6.QtCore import Qt, QSettings, QSize
 from PyQt6.QtGui import QIcon, QKeySequence, QShortcut
 from PyQt6.QtWidgets import (QComboBox, QFileDialog, QHBoxLayout, QLabel,
                              QMainWindow, QMessageBox, QPushButton, QSizePolicy,
-                             QTabBar, QTabWidget, QToolBar, QToolButton,
-                             QVBoxLayout, QWidget)
+                             QSplitter, QTabBar, QTabWidget, QToolBar,
+                             QToolButton, QVBoxLayout, QWidget)
 
-from .dialogs import CANCEL, SAVE, ask_save_changes
+from .archive import ArchiveStore
+from .archive_panel import (ARCHIVE_SHORTCUT, DRAWER_SHORTCUT, ArchiveDrawer,
+                            ArchiveStrip)
+from .context_menu import ContextMenu
+from .dialogs import CANCEL, SAVE, ask_archive, ask_save_changes
 from .document_tab import DocumentTab
 from .icons import svg_icon
 from .render import shade_table_rows
@@ -26,6 +30,7 @@ class MarkdownViewer(QMainWindow):
     def __init__(self, docs_path):
         super().__init__()
         self.docs_path = docs_path
+        self.archive_store = ArchiveStore(docs_path)
 
         # Shared markdown converter, reset between files
         self.md = markdown.Markdown(extensions=[
@@ -93,6 +98,11 @@ class MarkdownViewer(QMainWindow):
         self.save_action = self.toolbar.addWidget(self.save_btn)
         self.save_action.setVisible(False)
 
+        self.archive_btn = QPushButton(" Archive")
+        self.archive_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.archive_btn.clicked.connect(lambda: self.archive_current(confirm=True))
+        self.toolbar.addWidget(self.archive_btn)
+
         # Search Bar (Ctrl+F)
         self.search_bar = SearchBar(self.current_view)
         self.layout.addWidget(self.search_bar)
@@ -105,7 +115,26 @@ class MarkdownViewer(QMainWindow):
         self.tabs.tabBar().tabMoved.connect(self.save_tab_order)
         self.tabs.currentChanged.connect(self.on_tab_changed)
         self.tabs.tabBar().setCursor(Qt.CursorShape.PointingHandCursor)
-        self.layout.addWidget(self.tabs)
+        self.tabs.tabBar().setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.tabs.tabBar().customContextMenuRequested.connect(self.show_tab_menu)
+
+        # The drawer is a peer of the tabs rather than an overlay, so reading an
+        # archived document never hides the document you were already reading
+        self.body = QSplitter(Qt.Orientation.Vertical)
+        self.body.setChildrenCollapsible(False)
+        self.body.addWidget(self.tabs)
+        self.archive_drawer = ArchiveDrawer(self.archive_store, self.render_markdown)
+        self.archive_drawer.unarchived.connect(self.on_unarchived)
+        self.archive_drawer.closed.connect(self.hide_archive)
+        self.archive_drawer.hide()
+        self.body.addWidget(self.archive_drawer)
+        self.body.setStretchFactor(0, 3)
+        self.body.setStretchFactor(1, 2)
+        self.layout.addWidget(self.body, 1)
+
+        self.archive_strip = ArchiveStrip()
+        self.archive_strip.clicked.connect(self.toggle_archive)
+        self.layout.addWidget(self.archive_strip)
 
         # File watcher for auto-refresh
         self.watcher = DocsWatcher(self)
@@ -120,6 +149,9 @@ class MarkdownViewer(QMainWindow):
         QShortcut(QKeySequence("Ctrl+E"), self, self.toggle_edit_mode)
         QShortcut(QKeySequence.StandardKey.New, self, self.new_document)
         QShortcut(QKeySequence.StandardKey.Close, self, self.close_current_tab)
+        QShortcut(QKeySequence(ARCHIVE_SHORTCUT), self, self.archive_current)
+
+        QShortcut(QKeySequence(DRAWER_SHORTCUT), self, self.toggle_archive)
         
         # Theme Selector pinned to the right edge of the toolbar
         spacer2 = QWidget()
@@ -145,6 +177,7 @@ class MarkdownViewer(QMainWindow):
         
         self.style_toolbar_buttons()
         self.apply_qss()
+        self.apply_archive_colors()
         self.load_docs()
 
     def toolbar_button_colors(self):
@@ -154,6 +187,7 @@ class MarkdownViewer(QMainWindow):
             self.new_btn: ("plus", self.is_dark and '#b392f0' or '#6f42c1'),
             self.edit_btn: ("edit", self.is_dark and '#e8a33d' or '#c9700d'),
             self.save_btn: ("save", self.is_dark and '#4ec98a' or '#1e8449'),
+            self.archive_btn: ("archive", self.is_dark and '#8ab4f8' or '#1a6fb5'),
         }
 
     def style_toolbar_buttons(self):
@@ -178,6 +212,7 @@ class MarkdownViewer(QMainWindow):
         self.arrow_label.setStyleSheet(f"color: {self.colors['text_main']}; font-size: 8px; border: none; background: transparent;")
         # Invalidate cached CSS and mark tabs for lazy re-render
         self._html_style = None
+        self.apply_archive_colors()
         for i in range(self.tabs.count()):
             widget = self.tabs.widget(i)
             if isinstance(widget, DocumentTab):
@@ -228,9 +263,14 @@ class MarkdownViewer(QMainWindow):
 
     def handle_fs_change(self, dirty_files, dir_dirty):
         if dir_dirty:
+            # The archive file lives in this folder, so a change here may be
+            # somebody else's archiving rather than a new document
+            self.archive_store.load()
+            self.update_archive_ui()
             try:
                 current = {os.path.join(self.docs_path, f)
-                           for f in os.listdir(self.docs_path) if f.endswith(".md")}
+                           for f in os.listdir(self.docs_path)
+                           if f.endswith(".md") and not self.archive_store.is_archived(f)}
             except OSError:
                 current = set()
             open_files = {tab.file_path for tab in self.document_tabs()
@@ -280,6 +320,11 @@ class MarkdownViewer(QMainWindow):
         # appear as soon as files show up
         self.watcher.watch(self.docs_path if os.path.exists(self.docs_path) else None, [])
 
+        self.archive_store.prune()
+        if self.archive_drawer.isVisible():
+            self.archive_drawer.rebuild()
+        self.update_archive_ui()
+
         if not os.path.exists(self.docs_path):
             label = QLabel(f"Docs folder not found: {self.docs_path}")
             label.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -289,7 +334,8 @@ class MarkdownViewer(QMainWindow):
             self.tabs.blockSignals(False)
             return
 
-        files = sorted([f for f in os.listdir(self.docs_path) if f.endswith(".md")])
+        files = sorted([f for f in os.listdir(self.docs_path)
+                        if f.endswith(".md") and not self.archive_store.is_archived(f)])
         
         # Sort based on saved order
         saved_order = self.settings.value("tab_order", [])
@@ -304,7 +350,11 @@ class MarkdownViewer(QMainWindow):
             files.sort(key=sort_key)
 
         if not files:
-            label = QLabel("No .md files found in docs folder.")
+            archived = len(self.archive_store)
+            label = QLabel(f"Every document is archived ({archived}). "
+                           f"Open the archive ({DRAWER_SHORTCUT}) to read one "
+                           "or bring it back."
+                           if archived else "No .md files found in docs folder.")
             label.setAlignment(Qt.AlignmentFlag.AlignCenter)
             label.setStyleSheet(f"color: {self.colors['text_main']}; font-size: 15px;")
             self.tabs.addTab(label, "Info")
@@ -552,6 +602,7 @@ class MarkdownViewer(QMainWindow):
                                  else "Edit this file (Ctrl+E)")
         # Only offer Save when there is something to save
         self.save_action.setVisible(editing and tab.is_dirty())
+        self.update_archive_ui()
 
     def confirm_discarding_edits(self, tabs=None):
         """Save or discard every dirty tab. False means the user cancelled."""
@@ -567,6 +618,122 @@ class MarkdownViewer(QMainWindow):
             tab.mark_clean()
             self.on_dirty_changed(tab)
         return True
+
+    # --- Archive ---
+
+    def apply_archive_colors(self):
+        self.archive_strip.apply_colors(self.colors, self.is_dark)
+        self.archive_drawer.apply_colors(self.colors, self.is_dark)
+
+    def update_archive_ui(self):
+        """Keep the strip's count and the toolbar action in step."""
+        self.archive_strip.set_state(len(self.archive_store),
+                                     self.archive_drawer.isVisible())
+        tab = self.current_tab()
+        can_archive = tab is not None and tab.file_path is not None
+        self.archive_btn.setEnabled(can_archive)
+        if tab is not None and not can_archive:
+            self.archive_btn.setToolTip("Save this document before archiving it")
+        else:
+            self.archive_btn.setToolTip(
+                "Archive this document — it leaves the tab bar but stays in "
+                f"the docs folder. {ARCHIVE_SHORTCUT} archives without asking.")
+
+    def toggle_archive(self):
+        if self.archive_drawer.isVisible():
+            self.hide_archive()
+        else:
+            self.show_archive()
+
+    def show_archive(self):
+        # Show first, then fill: the preview only scrolls itself to the top
+        # once it has a real size to lay the document out in
+        self.archive_drawer.show()
+        if self.body.sizes()[1] == 0:
+            # Give the drawer a workable share of the window on its first open
+            height = self.body.height()
+            self.body.setSizes([int(height * 0.55), int(height * 0.45)])
+        self.archive_drawer.rebuild()
+        self.archive_drawer.list.setFocus()
+        self.update_archive_ui()
+
+    def hide_archive(self):
+        self.archive_drawer.hide()
+        self.update_archive_ui()
+
+    def show_tab_menu(self, position):
+        index = self.tabs.tabBar().tabAt(position)
+        if index < 0:
+            return
+        tab = self.tabs.widget(index)
+
+        menu = ContextMenu(self)
+        menu.setToolTipsVisible(True)
+        is_document = isinstance(tab, DocumentTab)
+        archive = menu.addAction(
+            f"Archive “{tab.title}”\t{ARCHIVE_SHORTCUT}" if is_document
+            else f"Archive\t{ARCHIVE_SHORTCUT}")
+        # A never-saved document has no file to archive, and a dialog would be
+        # the wrong place to learn that, so the entry stays visibly disabled
+        if is_document and tab.file_path is not None:
+            archive.triggered.connect(lambda _, t=tab: self.archive_tab(t))
+        else:
+            archive.setEnabled(False)
+            archive.setToolTip("Save this document before archiving it")
+        menu.addSeparator()
+        browse = menu.addAction(
+            ("Hide archived documents" if self.archive_drawer.isVisible()
+             else "Show archived documents") + f"\t{DRAWER_SHORTCUT}")
+        browse.triggered.connect(self.toggle_archive)
+        menu.exec(self.tabs.tabBar().mapToGlobal(position))
+
+    def archive_current(self, confirm=False):
+        """Archive the document in front.
+
+        Clicking asks first — the button acts on whichever tab happens to be
+        open, so the dialog is where you find out which one that is. The
+        shortcut is the deliberate path and archives straight away.
+        """
+        tab = self.current_tab()
+        if tab is None:
+            return
+        if tab.file_path is None:
+            QMessageBox.information(
+                self, "Archive",
+                f"“{tab.title}” has not been saved yet, so there is no file to "
+                "archive. Save it first (Ctrl+S).")
+            return
+        if confirm and not ask_archive(self, tab.title, tab.file_path,
+                                       self.colors, self.is_dark,
+                                       ARCHIVE_SHORTCUT, DRAWER_SHORTCUT):
+            return
+        self.archive_tab(tab)
+
+    def archive_tab(self, tab):
+        """Hide a document from the tab bar, leaving the file where it is."""
+        if tab.file_path is None:
+            return
+        # The tab is about to disappear, so settle its edits first
+        if not self.confirm_discarding_edits([tab]):
+            return
+        name = os.path.basename(tab.file_path)
+        if not self.archive_store.archive(name):
+            QMessageBox.critical(self, "Error",
+                                 f"Could not write the archive list to\n{self.archive_store.path}")
+            return
+        self.load_docs()
+        if self.archive_drawer.isVisible():
+            # Show what was just put away, so archiving is never a blind action
+            self.archive_drawer.rebuild(select=name)
+
+    def on_unarchived(self, name):
+        """A document came back out of the drawer; put its tab back."""
+        self.load_docs()
+        title = name[:-3] if name.lower().endswith(".md") else name
+        for i in range(self.tabs.count()):
+            if self.tab_title(i) == title:
+                self.tabs.setCurrentIndex(i)
+                break
 
     def closeEvent(self, event):
         if self.confirm_discarding_edits():
@@ -612,16 +779,9 @@ class MarkdownViewer(QMainWindow):
             except Exception as e:
                 md_content = f"# Error\nCould not read file: {e}"
 
-        try:
-            self.md.reset()
-            html_content = shade_table_rows(self.md.convert(md_content),
-                                            self.colors['table_row_even'])
-        except Exception as e:
-            html_content = f"<h1>Error rendering markdown</h1><p>{e}</p><pre>{md_content}</pre>"
-
         scroll_pos = browser.verticalScrollBar().value() if preserve_scroll else 0
         self.style_tab(tab)
-        browser.setHtml(self.get_html_style() + html_content)
+        browser.setHtml(self.render_markdown(md_content))
         if preserve_scroll:
             browser.verticalScrollBar().setValue(scroll_pos)
         # Never clobber edits in progress with what is on disk
@@ -629,6 +789,17 @@ class MarkdownViewer(QMainWindow):
             tab.set_editor_text(md_content)
             self.on_dirty_changed(tab)
         tab.rendered = True
+
+    def render_markdown(self, md_content):
+        """Markdown to a themed HTML document, for tabs and the archive alike."""
+        try:
+            self.md.reset()
+            html_content = shade_table_rows(self.md.convert(md_content),
+                                            self.colors['table_row_even'])
+        except Exception as e:
+            html_content = (f"<h1>Error rendering markdown</h1><p>{e}</p>"
+                            f"<pre>{md_content}</pre>")
+        return self.get_html_style() + html_content
 
     def get_html_style(self):
         if self._html_style is None:

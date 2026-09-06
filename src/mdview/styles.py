@@ -258,6 +258,71 @@ def app_stylesheet(colors, is_dark):
             color: {colors['text_main']};
             border-bottom: 3px solid {is_dark and '#3d3d3d' or '#ced4da'};
         }}
+
+        /* Archive: the status strip along the bottom and the drawer it opens */
+        #archiveStrip {{
+            background-color: {colors['toolbar_bg']};
+            border: none;
+            border-top: 1px solid {colors['border']};
+        }}
+        #archiveStrip:hover {{
+            background-color: {colors['btn_hover']};
+        }}
+        #archiveStrip QLabel {{
+            color: {colors['text_main']};
+            font-size: 12px;
+            background: transparent;
+        }}
+        #archiveStripHint {{
+            color: {is_dark and '#9a9a9a' or '#6c757d'};
+            font-size: 11px;
+        }}
+        #archiveDrawer {{
+            background-color: {colors['bg_tab_pane']};
+        }}
+        #archiveHeader {{
+            background-color: {colors['bg_tab']};
+            border: none;
+            border-top: 1px solid {colors['border']};
+            border-bottom: 1px solid {colors['border']};
+        }}
+        #archiveSubtitle {{
+            color: {is_dark and '#9a9a9a' or '#6c757d'};
+            font-size: 11px;
+            background: transparent;
+        }}
+        #archiveHeading {{
+            color: {colors['text_main']};
+            font-size: 13px;
+            font-weight: bold;
+            background: transparent;
+        }}
+        #archiveList {{
+            background-color: {colors['bg_tab_pane']};
+            color: {colors['text_main']};
+            border: none;
+            border-right: 1px solid {colors['border']};
+            outline: none;
+            padding: 4px;
+        }}
+        #archiveList::item {{
+            padding: 7px 10px;
+            border-radius: 6px;
+        }}
+        #archiveList::item:hover {{
+            background-color: {colors['btn_bg']};
+        }}
+        #archiveList::item:selected {{
+            background-color: {colors['accent']};
+            color: white;
+        }}
+        #archivePreview {{
+            background-color: {colors['html_bg']};
+            border: none;
+        }}
+        #archiveDrawer QSplitter::handle {{
+            background-color: {colors['border']};
+        }}
     """
 
 
