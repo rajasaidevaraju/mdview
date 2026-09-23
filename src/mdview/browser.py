@@ -1,11 +1,32 @@
 """The rendered-markdown view, with click-to-copy for inline code."""
 
-from PyQt6.QtCore import Qt, QPropertyAnimation, QTimer
-from PyQt6.QtGui import QColor, QIcon, QTextCharFormat, QTextCursor
+import os
+
+from PyQt6.QtCore import (QEvent, QPropertyAnimation, QRect, QRectF, Qt,
+                          QTimer, QUrl)
+from PyQt6.QtGui import (QColor, QDesktopServices, QIcon, QPainter,
+                         QPainterPath, QPen, QTextDocument, QTextTable)
 from PyQt6.QtWidgets import (QApplication, QGraphicsOpacityEffect, QLabel,
-                             QTextBrowser, QTextEdit)
+                             QTextBrowser, QToolTip)
 
 from .context_menu import ContextMenu
+from .fonts import MONO_FALLBACK, mono_family
+from .paths import MEDIA_DIR
+
+# A link whose target uses this scheme copies the rest of the target instead
+# of navigating, so a document can show one string and copy another:
+#     [`configuration`](<copy:npm run migrate configuration>)
+COPY_SCHEME = "copy:"
+
+# The hover chip is painted, not applied as a character format: Qt's text
+# formats can only fill a plain rectangle, and recolouring the text itself
+# fights whatever colour the code already has
+HOVER_FILL_ALPHA = 48
+HOVER_RADIUS = 5
+
+# Qt's rich text ignores border-radius, so table corners are painted over
+TABLE_RADIUS = 8
+TABLE_BORDER = 2
 
 
 class MarkdownBrowser(QTextBrowser):
@@ -17,6 +38,57 @@ class MarkdownBrowser(QTextBrowser):
         self._press_pos = None
         self._hover_frag = None
         self.code_hover_color = "#007acc"
+        self.table_colors = None
+        # Copy links are handled here, so nothing may open them as URLs
+        self.setOpenLinks(False)
+        self.setOpenExternalLinks(False)
+        self.anchorClicked.connect(self._on_anchor_clicked)
+
+    def _on_anchor_clicked(self, url):
+        if url.toString().startswith(COPY_SCHEME):
+            return  # mouseReleaseEvent does the copying
+        if url.isRelative():
+            # A bare #fragment is a jump inside this document, not something
+            # the desktop can open
+            if not url.path():
+                self.scrollToAnchor(url.fragment())
+                return
+            if self.file_path:
+                url = QUrl.fromLocalFile(os.path.normpath(os.path.join(
+                    os.path.dirname(self.file_path), url.path())))
+        QDesktopServices.openUrl(url)
+
+    def loadResource(self, resource_type, url):
+        path = url.path()
+        if (resource_type == QTextDocument.ResourceType.ImageResource.value
+                and url.isRelative() and path and not os.path.isabs(path)):
+            found = self.media_path(path)
+            # An image outside media/ is not loaded at all
+            return (super().loadResource(resource_type, QUrl.fromLocalFile(found))
+                    if found else None)
+        return super().loadResource(resource_type, url)
+
+    def media_path(self, relative):
+        """The file a relative image path names inside media/, or None.
+
+        Looked up in media/ itself, so `![](diagram.png)` works; and relative
+        to the document, so `![](../media/diagram.png)` — the form other
+        previewers resolve too — works as well, as long as it lands in media/.
+        """
+        media = os.path.realpath(MEDIA_DIR)
+        candidates = [os.path.join(media, relative)]
+        if self.file_path:
+            candidates.append(os.path.join(os.path.dirname(self.file_path), relative))
+        for candidate in candidates:
+            real = os.path.realpath(candidate)
+            if os.path.commonpath([real, media]) == media and os.path.isfile(real):
+                return real
+        return None
+
+    def setHtml(self, html):
+        # Positions from the old document mean nothing in the new one
+        self._clear_hover()
+        super().setHtml(html)
 
     def contextMenuEvent(self, event):
         standard = self.createStandardContextMenu(event.pos())
@@ -36,40 +108,168 @@ class MarkdownBrowser(QTextBrowser):
             if viewport is None:
                 return
             pos = event.position().toPoint()
-            frag = self._inline_code_at(pos)
-            self._set_code_highlight(frag)
-            if frag is not None:
+            target = self._copy_target_at(pos)
+            self._set_code_highlight(target[0] if target else None)
+            self._show_copy_hint(target, event.globalPosition().toPoint())
+            if target is not None:
                 viewport.setCursor(Qt.CursorShape.PointingHandCursor)
             elif not self.anchorAt(pos):
                 # Links keep the hand cursor set by the base class
                 viewport.setCursor(Qt.CursorShape.IBeamCursor)
 
     def leaveEvent(self, event):
-        self._set_code_highlight(None)
+        self._clear_hover()
         super().leaveEvent(event)
 
-    def _set_code_highlight(self, frag):
-        # Highlight the hovered inline-code span so it's clear which
-        # one a click will copy
-        if frag is None:
-            if self._hover_frag is not None:
-                self.setExtraSelections([])
-                self._hover_frag = None
+    def viewportEvent(self, event):
+        # The pointer leaves the viewport, not the widget, so the widget's
+        # own leaveEvent alone would strand the highlight on screen
+        if event.type() in (QEvent.Type.Leave, QEvent.Type.WindowDeactivate):
+            self._clear_hover()
+        return super().viewportEvent(event)
+
+    def wheelEvent(self, event):
+        # The text moves out from under a stationary pointer
+        self._clear_hover()
+        super().wheelEvent(event)
+
+    def _show_copy_hint(self, target, global_pos):
+        """Spell out what a copy link will copy; its label doesn't say."""
+        # Driven with showText rather than a tooltip property: a property only
+        # decides what the NEXT tooltip says, leaving the visible one on screen
+        if target is None or target[1] == target[0].text():
+            QToolTip.hideText()
             return
-        key = (frag.position(), frag.length())
+        rects = self._hover_rects()
+        # Qt hides the hint by itself once the pointer leaves this rect
+        QToolTip.showText(global_pos, target[1], self.viewport(),
+                          rects[0] if rects else QRect())
+
+    def _clear_hover(self):
+        self._set_code_highlight(None)
+        QToolTip.hideText()
+
+    def apply_hover_colors(self, color):
+        self.code_hover_color = color
+        # Drop any highlight drawn in the old theme's colour
+        self._set_code_highlight(None)
+
+    def apply_table_colors(self, background, border):
+        """The page colour and outline the rounded table corners are drawn in."""
+        self.table_colors = (QColor(background), QColor(border))
+        viewport = self.viewport()
+        if viewport is not None:
+            viewport.update()
+
+    def _tables(self, frame):
+        for child in frame.childFrames():
+            if isinstance(child, QTextTable):
+                yield child
+            yield from self._tables(child)
+
+    @staticmethod
+    def _table_rect(table, layout):
+        """The table's outer border box, in document coordinates.
+
+        Built from the edge cells' text: frameBoundingRect reports the first
+        cell's content position and counts the margins, not the drawn box.
+        """
+        rows, columns = table.rows(), table.columns()
+        if not rows or not columns:
+            return None
+        border = table.format().border()
+
+        def edges(cell):
+            fmt = cell.format().toTableCellFormat()
+            first = layout.blockBoundingRect(cell.firstCursorPosition().block())
+            last = layout.blockBoundingRect(cell.lastCursorPosition().block())
+            return (first.left() - fmt.leftPadding(), first.top() - fmt.topPadding(),
+                    last.right() + fmt.rightPadding(), last.bottom() + fmt.bottomPadding())
+
+        left = min(edges(table.cellAt(r, 0))[0] for r in range(rows))
+        top = min(edges(table.cellAt(0, c))[1] for c in range(columns))
+        right = max(edges(table.cellAt(r, columns - 1))[2] for r in range(rows))
+        bottom = max(edges(table.cellAt(rows - 1, c))[3] for c in range(columns))
+        return QRectF(left - border, top - border,
+                      right - left + 2 * border, bottom - top + 2 * border)
+
+    def _paint_table_corners(self, painter):
+        """Round each table off: mask its square corners with the page colour,
+        then draw the outline again as a rounded rectangle."""
+        document = self.document()
+        layout = document.documentLayout()
+        offset = (-self.horizontalScrollBar().value(), -self.verticalScrollBar().value())
+        visible = QRectF(self.viewport().rect())
+        background, border = self.table_colors
+        half = TABLE_BORDER / 2
+        for table in self._tables(document.rootFrame()):
+            rect = self._table_rect(table, layout)
+            if rect is None:
+                continue
+            rect = rect.translated(*offset)
+            if not rect.intersects(visible):
+                continue
+            rounded = QPainterPath()
+            rounded.addRoundedRect(rect.adjusted(half, half, -half, -half),
+                                   TABLE_RADIUS, TABLE_RADIUS)
+            outside = QPainterPath()
+            outside.addRect(rect.adjusted(-1, -1, 1, 1))
+            painter.fillPath(outside.subtracted(rounded), background)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setPen(QPen(border, TABLE_BORDER))
+            painter.drawPath(rounded)
+
+    def _set_code_highlight(self, frag):
+        """Mark the inline code under the pointer, so a click is never blind."""
+        key = None if frag is None else (frag.position(), frag.length())
         if key == self._hover_frag:
             return
         self._hover_frag = key
+        viewport = self.viewport()
+        if viewport is not None:
+            viewport.update()
+
+    def _span_rects(self, start, length, padding=0):
+        """Where a run of characters is actually drawn, one rect per line."""
         cursor = self.textCursor()
-        cursor.setPosition(frag.position())
-        cursor.setPosition(frag.position() + frag.length(), QTextCursor.MoveMode.KeepAnchor)
-        fmt = QTextCharFormat()
-        fmt.setBackground(QColor(self.code_hover_color))
-        fmt.setForeground(QColor("#ffffff"))
-        selection = QTextEdit.ExtraSelection()
-        selection.cursor = cursor
-        selection.format = fmt
-        self.setExtraSelections([selection])
+        rects = []
+        for position in range(start, start + length + 1):
+            cursor.setPosition(position)
+            rect = QRect(self.cursorRect(cursor))
+            # A wrapped span needs one rect per line, not one box spanning
+            # the gap between them
+            if rects and abs(rects[-1].top() - rect.top()) <= 1:
+                rects[-1] = rects[-1].united(rect)
+            else:
+                rects.append(rect)
+        return [r.adjusted(-padding, -1, padding, 1) for r in rects]
+
+    def _hover_rects(self):
+        """The hovered span's rectangle per line it occupies."""
+        if self._hover_frag is None:
+            return []
+        return self._span_rects(*self._hover_frag, padding=3)
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        viewport = self.viewport()
+        if viewport is None or (self._hover_frag is None and self.table_colors is None):
+            return
+        painter = QPainter(viewport)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        if self.table_colors is not None:
+            self._paint_table_corners(painter)
+        if self._hover_frag is None:
+            painter.end()
+            return
+        fill = QColor(self.code_hover_color)
+        fill.setAlpha(HOVER_FILL_ALPHA)
+        painter.setBrush(fill)
+        painter.setPen(QPen(QColor(self.code_hover_color), 1))
+        for rect in self._hover_rects():
+            painter.drawRoundedRect(QRectF(rect).adjusted(0.5, 0.5, -0.5, -0.5),
+                                    HOVER_RADIUS, HOVER_RADIUS)
+        painter.end()
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
@@ -77,20 +277,41 @@ class MarkdownBrowser(QTextBrowser):
         super().mousePressEvent(event)
 
     def mouseReleaseEvent(self, event):
+        # Read the selection before the base class runs: clicking a link makes
+        # it select the anchor's text, which would look like a drag-selection
+        dragged = self.textCursor().hasSelection()
         super().mouseReleaseEvent(event)
         # Copy inline code on a plain click (not a drag-selection)
         if (event.button() == Qt.MouseButton.LeftButton
                 and self._press_pos is not None
                 and (event.position().toPoint() - self._press_pos).manhattanLength() < 4
-                and not self.textCursor().hasSelection()):
-            frag = self._inline_code_at(event.position().toPoint())
+                and not dragged):
+            target = self._copy_target_at(event.position().toPoint())
             clipboard = QApplication.clipboard()
-            if frag is not None and clipboard is not None:
-                clipboard.setText(frag.text())
-                self._show_copied_toast(event.position().toPoint())
+            if target is not None and clipboard is not None:
+                clipboard.setText(target[1])
+                # Drop the anchor selection Qt just made, so the chip keeps
+                # showing its own hover highlight
+                cursor = self.textCursor()
+                cursor.clearSelection()
+                self.setTextCursor(cursor)
+                self._show_copied_toast(event.position().toPoint(), target[1])
         self._press_pos = None
 
-    def _inline_code_at(self, pos):
+    def _copy_target_at(self, pos):
+        """The (fragment, text) a click at `pos` would copy, or None."""
+        target = self._fragment_target_at(pos)
+        # cursorForPosition snaps to the nearest character, so the blank rest
+        # of a line resolves to the code at its end: only a pointer actually
+        # over the drawn text counts
+        if target is None or not any(
+                rect.contains(pos)
+                for rect in self._span_rects(target[0].position(),
+                                             target[0].length(), padding=1)):
+            return None
+        return target
+
+    def _fragment_target_at(self, pos):
         cursor = self.cursorForPosition(pos)
         block = cursor.block()
         # <pre> blocks (fenced code) render with non-breakable lines —
@@ -103,23 +324,31 @@ class MarkdownBrowser(QTextBrowser):
             if frag.contains(cursor.position()) or frag.contains(cursor.position() - 1):
                 fmt = frag.charFormat()
                 if fmt.isAnchor():
-                    return None
+                    href = fmt.anchorHref()
+                    if href.startswith(COPY_SCHEME):
+                        return frag, href[len(COPY_SCHEME):]
+                    return None  # an ordinary link: let it navigate
                 # Inline code is monospace with a char-level background;
                 # fenced code blocks carry their background on the block,
                 # so they don't match here
                 families = [str(f).lower() for f in (fmt.fontFamilies() or [])]
-                is_mono = any('consolas' in f or 'mono' in f or 'fira' in f for f in families)
+                code_fonts = (mono_family().lower(), MONO_FALLBACK)
+                is_mono = any(f in code_fonts or 'mono' in f for f in families)
                 if is_mono and fmt.background().style() != Qt.BrushStyle.NoBrush:
-                    return frag
+                    return frag, frag.text()
                 return None
             it += 1
         return None
 
-    def _show_copied_toast(self, pos):
+    def _show_copied_toast(self, pos, text=None):
         viewport = self.viewport()
         if viewport is None:
             return
-        toast = QLabel("Copied!", viewport)
+        label = "Copied!"
+        if text:
+            shown = text if len(text) <= 60 else text[:57] + "..."
+            label = f"Copied: {shown}"
+        toast = QLabel(label, viewport)
         toast.setStyleSheet("""
             background-color: #323232;
             color: #ffffff;
@@ -129,7 +358,7 @@ class MarkdownBrowser(QTextBrowser):
             font-weight: bold;
         """)
         toast.adjustSize()
-        x = min(max(pos.x() + 12, 0), viewport.width() - toast.width() - 4)
+        x = max(4, min(pos.x() + 12, viewport.width() - toast.width() - 4))
         y = max(pos.y() - toast.height() - 8, 4)
         toast.move(x, y)
         toast.show()
@@ -141,4 +370,9 @@ class MarkdownBrowser(QTextBrowser):
         fade.setEndValue(0.0)
         fade.setDuration(400)
         fade.finished.connect(toast.deleteLater)
-        QTimer.singleShot(800, fade.start)
+        # Parented to the toast: a viewport torn down first (tab closed) takes
+        # the timer with it, instead of firing on a deleted animation
+        hold = QTimer(toast)
+        hold.setSingleShot(True)
+        hold.timeout.connect(fade.start)
+        hold.start(800)

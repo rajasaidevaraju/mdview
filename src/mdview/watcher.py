@@ -1,6 +1,9 @@
 """Debounced file-system watching for the docs folder."""
 
+from contextlib import contextmanager
+
 from PyQt6.QtCore import QFileSystemWatcher, QObject, QTimer, pyqtSignal
+from PyQt6.QtWidgets import QApplication
 
 
 class DocsWatcher(QObject):
@@ -8,6 +11,10 @@ class DocsWatcher(QObject):
 
     Emits `changed(dirty_files, dir_changed)` once per burst: editors often fire
     several events per save, so the notifications are debounced.
+
+    Nothing is emitted while a dialog or menu is open. Its event loop would
+    otherwise deliver a change that rebuilds the tabs underneath the code that
+    opened it; the change is held back until the dialog has closed.
     """
 
     changed = pyqtSignal(set, bool)
@@ -25,6 +32,21 @@ class DocsWatcher(QObject):
 
         self._dir_dirty = False
         self._dirty_files = set()
+        self._holds = 0
+
+    @contextmanager
+    def held(self):
+        """Hold changes back for a dialog Qt can't see, such as a native one."""
+        self._holds += 1
+        try:
+            yield
+        finally:
+            self._holds -= 1
+
+    def _busy(self):
+        return (self._holds > 0
+                or QApplication.activeModalWidget() is not None
+                or QApplication.activePopupWidget() is not None)
 
     def watch(self, directory, files):
         """Re-arm the watcher from scratch on the given paths."""
@@ -51,6 +73,12 @@ class DocsWatcher(QObject):
         self._timer.start()
 
     def flush(self):
+        if self._busy():
+            # Look again shortly; the pending changes stay queued
+            self._timer.start()
+            return
+        if not self._dirty_files and not self._dir_dirty:
+            return
         dirty_files = self._dirty_files
         self._dirty_files = set()
         dir_dirty = self._dir_dirty

@@ -1,17 +1,81 @@
 """Themed dialogs, drawn with the app's own palette and SVG icons."""
 
+import html
 import os
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QPushButton,
                              QVBoxLayout)
 
+from .fonts import mono_stack
 from .icons import svg_icon, svg_pixmap
 from .styles import ghost_button_style
 
 SAVE = "save"
 DISCARD = "discard"
 CANCEL = "cancel"
+
+
+WARNING = "warning"
+ERROR = "error"
+INFO = "info"
+
+
+class MessageDialog(QDialog):
+    """A notice with one OK button, in place of Qt's stock message boxes,
+    whose icons come from the desktop's theme rather than the app's."""
+
+    def __init__(self, parent, heading, text, colors, is_dark, kind):
+        super().__init__(parent)
+        self.setWindowTitle(heading)
+        self.setModal(True)
+        self.setMinimumWidth(440)
+
+        icon_name, color = {
+            WARNING: ("alert", is_dark and '#e8a33d' or '#c9700d'),
+            ERROR: ("alert-circle", is_dark and '#e06c75' or '#c0392b'),
+            INFO: ("info", colors['accent']),
+        }[kind]
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(24, 22, 24, 18)
+        layout.setSpacing(18)
+
+        message_row = QHBoxLayout()
+        message_row.setSpacing(16)
+        icon = QLabel()
+        icon.setPixmap(svg_pixmap(icon_name, color, 34, self.devicePixelRatioF()))
+        icon.setAlignment(Qt.AlignmentFlag.AlignTop)
+        message_row.addWidget(icon)
+
+        body = html.escape(text).replace("\n", "<br>")
+        label = QLabel(f"<b>{html.escape(heading)}</b><br>"
+                       f"<span style='opacity: 0.8;'>{body}</span>")
+        label.setTextFormat(Qt.TextFormat.RichText)
+        label.setWordWrap(True)
+        label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        label.setStyleSheet(f"color: {colors['text_main']}; font-size: 14px;")
+        message_row.addWidget(label, 1)
+        layout.addLayout(message_row)
+
+        buttons = QHBoxLayout()
+        buttons.addStretch()
+        ok = QPushButton(" OK")
+        ok.setIcon(svg_icon("check", colors['accent']))
+        ok.setCursor(Qt.CursorShape.PointingHandCursor)
+        ok.setStyleSheet(ghost_button_style(
+            colors['accent'], colors['btn_bg'], colors['btn_hover']))
+        ok.setDefault(True)
+        ok.clicked.connect(self.accept)
+        buttons.addWidget(ok)
+        layout.addLayout(buttons)
+
+        self.setStyleSheet(f"QDialog {{ background-color: {colors['bg_tab_pane']}; }}")
+
+
+def show_message(parent, heading, text, colors, is_dark, kind=WARNING):
+    """A themed notice; returns once it is dismissed."""
+    MessageDialog(parent, heading, text, colors, is_dark, kind).exec()
 
 
 class SaveChangesDialog(QDialog):
@@ -153,5 +217,103 @@ def ask_archive(parent, title, file_path, colors, is_dark,
     """Returns True if the document should be archived."""
     dialog = ConfirmArchiveDialog(parent, title, file_path, colors, is_dark,
                                   archive_shortcut, drawer_shortcut)
+    dialog.exec()
+    return dialog.confirmed
+
+
+class ConvertToUtf8Dialog(QDialog):
+    """Explains that only UTF-8 opens, and offers to convert when that is safe."""
+
+    PREVIEW_LINES = 8
+    PREVIEW_WIDTH = 90
+
+    def __init__(self, parent, title, error, colors, is_dark):
+        super().__init__(parent)
+        self.setWindowTitle("Only UTF-8 files can be opened")
+        self.setModal(True)
+        self.setMinimumWidth(500)
+        self.confirmed = False
+        can_convert = error.encoding is not None
+        name = html.escape(os.path.basename(error.path))
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(24, 22, 24, 18)
+        layout.setSpacing(18)
+
+        message_row = QHBoxLayout()
+        message_row.setSpacing(16)
+        icon = QLabel()
+        icon.setPixmap(svg_pixmap("alert", colors['accent'], 34,
+                                  self.devicePixelRatioF()))
+        icon.setAlignment(Qt.AlignmentFlag.AlignTop)
+        message_row.addWidget(icon)
+
+        if can_convert:
+            detail = (f"It looks like <b>{html.escape(error.encoding_name)}</b>. "
+                      "Convert it to UTF-8? The file is rewritten in place; "
+                      "check the preview below reads correctly first.")
+        else:
+            detail = ("It doesn't look like text in any encoding that can be "
+                      "converted safely, so it can't be opened.")
+        text = QLabel(
+            f"<b>“{html.escape(title)}” is not a UTF-8 file.</b><br>"
+            f"<span style='opacity: 0.8;'>Only UTF-8 files can be opened. "
+            f"<code>{name}</code>: {detail}</span>")
+        text.setTextFormat(Qt.TextFormat.RichText)
+        text.setWordWrap(True)
+        text.setStyleSheet(f"color: {colors['text_main']}; font-size: 14px;")
+        message_row.addWidget(text, 1)
+        layout.addLayout(message_row)
+
+        if can_convert:
+            lines = error.text.splitlines()[:self.PREVIEW_LINES]
+            shown = "\n".join(line if len(line) <= self.PREVIEW_WIDTH
+                               else line[:self.PREVIEW_WIDTH - 1] + "…"
+                               for line in lines)
+            preview = QLabel(shown or "(the file is empty)")
+            preview.setTextFormat(Qt.TextFormat.PlainText)
+            preview.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            preview.setStyleSheet(
+                f"QLabel {{ color: {colors['html_text']};"
+                f" background-color: {colors['code_bg']};"
+                f" border: 1px solid {colors['pre_border']}; border-radius: 6px;"
+                f" padding: 8px 10px; font-family: {mono_stack()}; font-size: 12px; }}")
+            layout.addWidget(preview)
+
+        buttons = QHBoxLayout()
+        buttons.setSpacing(8)
+        buttons.addStretch()
+        muted = is_dark and '#b0b0b0' or '#5d6d7e'
+        cancel = QPushButton(" Cancel" if can_convert else " OK")
+        cancel.setIcon(svg_icon("cancel", muted))
+        cancel.setCursor(Qt.CursorShape.PointingHandCursor)
+        cancel.setStyleSheet(ghost_button_style(
+            muted, colors['btn_bg'], colors['btn_hover']))
+        cancel.clicked.connect(self.reject)
+        buttons.addWidget(cancel)
+
+        if can_convert:
+            convert = QPushButton(" Convert to UTF-8")
+            convert.setIcon(svg_icon("save", colors['accent']))
+            convert.setCursor(Qt.CursorShape.PointingHandCursor)
+            convert.setStyleSheet(ghost_button_style(
+                colors['accent'], colors['btn_bg'], colors['btn_hover']))
+            convert.setDefault(True)
+            convert.clicked.connect(self.finish)
+            buttons.addWidget(convert)
+        else:
+            cancel.setDefault(True)
+        layout.addLayout(buttons)
+
+        self.setStyleSheet(f"QDialog {{ background-color: {colors['bg_tab_pane']}; }}")
+
+    def finish(self):
+        self.confirmed = True
+        self.accept()
+
+
+def ask_convert_to_utf8(parent, title, error, colors, is_dark):
+    """Returns True if the file should be converted to UTF-8."""
+    dialog = ConvertToUtf8Dialog(parent, title, error, colors, is_dark)
     dialog.exec()
     return dialog.confirmed

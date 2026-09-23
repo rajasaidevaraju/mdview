@@ -9,13 +9,16 @@ import os
 from datetime import datetime
 
 from PyQt6.QtCore import Qt, pyqtSignal
-from PyQt6.QtGui import QTextCursor
+from PyQt6.QtGui import QKeySequence, QShortcut, QTextCursor
 from PyQt6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QListWidget,
-                             QListWidgetItem, QPushButton, QSplitter,
-                             QTextBrowser, QToolButton, QVBoxLayout, QWidget)
+                             QListWidgetItem, QPushButton,
+                             QSplitter, QToolButton, QVBoxLayout, QWidget)
 
+from .browser import MarkdownBrowser
+from .dialogs import ERROR, show_message
 from .icons import svg_icon, svg_pixmap
-from .styles import ghost_button_style
+from .styles import ghost_button_style, table_border_color
+from .textfiles import NotUtf8Error, read_text
 
 ARCHIVE_SHORTCUT = "Ctrl+Shift+A"
 DRAWER_SHORTCUT = "Ctrl+Shift+B"
@@ -151,13 +154,18 @@ class ArchiveDrawer(QWidget):
         self.list.setObjectName("archiveList")
         self.list.setCursor(Qt.CursorShape.PointingHandCursor)
         self.list.currentItemChanged.connect(lambda *_: self.show_selected())
-        self.list.itemActivated.connect(
+        # Not itemActivated: on desktops set to single-click activation (KDE's
+        # default) that fires on the click meant to preview an entry
+        self.list.itemDoubleClicked.connect(
             lambda item: self.unarchive(item.data(Qt.ItemDataRole.UserRole)))
+        for key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            QShortcut(QKeySequence(key), self.list, self.unarchive_selected,
+                      context=Qt.ShortcutContext.WidgetShortcut)
         self.splitter.addWidget(self.list)
 
-        self.preview = QTextBrowser()
+        # A MarkdownBrowser so archived documents keep click-to-copy too
+        self.preview = MarkdownBrowser()
         self.preview.setObjectName("archivePreview")
-        self.preview.setOpenExternalLinks(True)
         self.preview.verticalScrollBar().setCursor(Qt.CursorShape.PointingHandCursor)
         self.splitter.addWidget(self.preview)
         self.splitter.setStretchFactor(0, 0)
@@ -170,6 +178,8 @@ class ArchiveDrawer(QWidget):
     def apply_colors(self, colors, is_dark):
         self.colors = colors
         self.is_dark = is_dark
+        self.preview.apply_hover_colors(colors['accent'])
+        self.preview.apply_table_colors(colors['html_bg'], table_border_color(is_dark))
         ratio = self.devicePixelRatioF()
         self.header_icon.setPixmap(svg_pixmap("archive", colors['accent'], 17, ratio))
         self.close_btn.setIcon(svg_icon("cancel", colors['text_main'], 15))
@@ -217,18 +227,24 @@ class ArchiveDrawer(QWidget):
             else "Select an archived document first")
         if name is None:
             self.subtitle.clear()
+            self.preview.file_path = None
             self.preview.setHtml(self.placeholder())
             return
 
         path = os.path.join(self.store.docs_path, name)
         try:
-            with open(path, "r", encoding="utf-8") as f:
-                text = f.read()
+            text = read_text(path)
+        except NotUtf8Error:
+            text = ("# Only UTF-8 files can be opened\n\n"
+                    f"`{name}` is in another encoding. Unarchive it and open "
+                    "its tab to convert it to UTF-8.")
         except OSError as e:
-            text = f"# Could not read this document\n\n`{path}`\n\n{e}"
+            text = f"# Could not read this document\n\n`{path}`\n\n`{e}`"
         entry = next((e for e in self.store.entries() if e["file"] == name), None)
         stamp = format_archived_at(entry["archived_at"]) if entry else "Archived"
         self.subtitle.setText(f"{name}  ·  {stamp}")
+        # Lets relative links and images resolve as they do in a tab
+        self.preview.file_path = path
         self.preview.setHtml(self.render_html(text))
         # Rewind by the cursor, not the scrollbar: the bar's range is only
         # settled once the document has laid itself out
@@ -250,7 +266,12 @@ class ArchiveDrawer(QWidget):
 
     def unarchive(self, name):
         row = self.list.currentRow()
-        if self.store.unarchive(name):
+        if self.store.is_archived(name):
+            if not self.store.unarchive(name):
+                show_message(self, "Could not unarchive",
+                             f"Could not write the archive list to\n{self.store.path}",
+                             self.colors, self.is_dark, ERROR)
+                return
             self.unarchived.emit(name)
         # Land on the neighbour so the drawer stays usable for a run of restores
         remaining = [e["file"] for e in self.store.entries()]

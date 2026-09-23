@@ -10,6 +10,8 @@ import json
 import os
 from datetime import datetime
 
+from .textfiles import write_atomic
+
 ARCHIVE_FILENAME = ".mdview-archive.json"
 VERSION = 1
 
@@ -73,19 +75,17 @@ class ArchiveStore:
         name = os.path.basename(filename)
         if not name or self.is_archived(name):
             return False
-        self._entries.append({
+        return self._commit(self._entries + [{
             "file": name,
             "archived_at": datetime.now().astimezone().isoformat(timespec="seconds"),
-        })
-        return self.save()
+        }])
 
     def unarchive(self, filename):
         name = os.path.basename(filename)
         remaining = [e for e in self._entries if e["file"] != name]
         if len(remaining) == len(self._entries):
             return False
-        self._entries = remaining
-        return self.save()
+        return self._commit(remaining)
 
     def prune(self):
         """Forget documents that are no longer in the folder.
@@ -102,17 +102,19 @@ class ArchiveStore:
         remaining = [e for e in self._entries if e["file"] in present]
         if len(remaining) == len(self._entries):
             return False
-        self._entries = remaining
-        self.save()
-        return True
+        return self._commit(remaining)
 
-    def save(self):
-        payload = {"version": VERSION, "archived": self._entries}
+    def _commit(self, entries):
+        """Write `entries` out, and adopt them only once they are on disk.
+
+        Memory never runs ahead of the file: a failed write leaves the archive
+        exactly as it was, instead of a list that reverts on the next launch.
+        """
+        payload = {"version": VERSION, "archived": entries}
         try:
             os.makedirs(self.docs_path, exist_ok=True)
-            with open(self.path, "w", encoding="utf-8") as f:
-                json.dump(payload, f, indent=2)
-                f.write("\n")
+            write_atomic(self.path, json.dumps(payload, indent=2) + "\n")
         except OSError:
             return False
+        self._entries = entries
         return True

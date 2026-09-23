@@ -7,11 +7,15 @@ A premium, theme-aware Markdown viewer built with Python and PyQt6. Designed for
 - **Persistent Settings**: Remembers your theme, the order of your tabs, and the last file you opened.
 - **Draggable Tabs**: Reorder your documentation tabs on the fly.
 - **Premium Styling**: Syntax highlighting for code blocks, clean typography, and professional UI components.
-- **Built-in Editor**: Edit any doc in place (Ctrl+E) with markdown syntax highlighting, save with Ctrl+S, and see the rendered view update instantly. Unsaved tabs are marked with a •.
+- **Built-in Editor**: Edit any doc in place (Ctrl+E) with markdown syntax highlighting, save with Ctrl+S, and see the rendered view update instantly. Unsaved tabs are marked with a •. Switching between the views keeps your place: the editor opens at the passage you were reading, and the view comes back showing the lines you were editing.
 - **Editor Conveniences**: Tab/Shift+Tab indent or unindent the selected lines; typing `` ` ``, `"`, `'`, `*`, `_`, `(`, `[` or `{` with text selected wraps it instead of replacing it.
 - **Archive**: Tuck the document you are reading away without deleting it — it leaves the tab bar but stays in `docs/`. The toolbar's Archive button confirms first, since it acts on whichever tab is open; **Ctrl+Shift+A** and a tab's right-click menu name their target already and archive straight away.
 - **Archive Drawer**: The strip along the bottom edge reports how many documents are archived; click it or press **Ctrl+Shift+B** to open a drawer that lists them beside their fully rendered contents, so you can read an archived document without unarchiving it. Unarchive brings the selected one back as a tab (double-clicking an entry does the same). The list lives in `docs/.mdview-archive.json`, so it travels with your documents; entries whose file has left the folder are dropped automatically.
-- **New Documents**: Ctrl+N opens an empty tab; saving it writes the file into `docs/`. Dismiss one with its ✕ or Ctrl+W — if it has unsaved text you are asked to save, discard, or keep editing.
+- **Bundled Typography**: Inter for the interface and body text, JetBrains Mono for code, shipped with the app and registered at startup — no system install, and code never silently falls back to a proportional face.
+- **New Documents**: Ctrl+N opens an empty tab; saving it writes the file into `docs/` — documents can only be saved there, under a name not already taken. Dismiss one with its ✕ or Ctrl+W — if it has unsaved text you are asked to save, discard, or keep editing.
+
+- **Images**: Images referenced by a relative path are loaded from `media/` at the project root — `![](diagram.png)`, or `![](../media/diagram.png)` as written from `docs/`, which other previewers understand too. Relative paths that lead anywhere else are not loaded.
+- **UTF-8 Only**: Documents must be UTF-8. Opening one in another encoding explains why it can't be shown and, when the encoding can be recognised (Windows-1252, Latin-1, UTF-16/32 with a byte-order mark), offers to convert the file in place, with a preview to check first.
 
 ## 🚀 Installation & Setup
 
@@ -50,8 +54,14 @@ Or use the provided script:
 - `src/mdview/browser.py`: Rendered-markdown view with click-to-copy inline code.
 - `src/mdview/editor.py`: The raw editor — indentation and wrap-the-selection typing.
 - `src/mdview/highlighter.py`: Markdown syntax highlighting for the editor.
+- `src/mdview/fonts.py`: Registers the bundled typefaces and hands out the font stacks.
+- `src/mdview/fonts/`: Inter and JetBrains Mono (both SIL Open Font License; the licences sit beside them).
+- `src/mdview/terminal.py`: Opens a system terminal at the project root.
 - `src/mdview/render.py`: HTML post-processing (alternating table row shading).
-- `src/mdview/dialogs.py`: Themed dialogs (unsaved changes).
+- `src/mdview/dialogs.py`: Themed dialogs (unsaved changes, archiving, converting to UTF-8).
+- `src/mdview/textfiles.py`: UTF-8 reading, encoding detection and conversion, safe (atomic) writes.
+- `src/mdview/scroll_sync.py`: Keeps the same passage in view when switching between the viewer and the editor.
+- `src/mdview/paths.py`: The project root and the `media/` folder.
 - `src/mdview/archive.py`: The archive list, read from and written to `docs/.mdview-archive.json`.
 - `src/mdview/archive_panel.py`: The archive's bottom strip and its drawer (list + rendered preview).
 - `src/mdview/icons.py`: SVG icons rendered through Qt's SVG module.
@@ -61,5 +71,6 @@ Or use the provided script:
 - `src/mdview/styles.py`: Qt style sheets and the CSS for rendered markdown.
 - `src/mdview/context_menu.py`: Context menu that marks disabled entries.
 - `docs/`: Your markdown files reside here.
+- `media/`: Images your documents refer to by a relative path.
 - `logo.svg`: Premium application icon.
 - `MdView.desktop`: Ubuntu desktop entry configuration.

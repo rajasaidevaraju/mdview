@@ -4,6 +4,8 @@ from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QFont, QTextCursor
 from PyQt6.QtWidgets import QFrame, QPlainTextEdit
 
+from .fonts import EDITOR_POINT_SIZE, mono_family
+
 INDENT = "    "
 
 # Typing one of these with text selected wraps the selection instead of
@@ -25,9 +27,9 @@ class MarkdownEditor(QPlainTextEdit):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setFrameShape(QFrame.Shape.NoFrame)
-        font = QFont("Fira Code")
+        font = QFont(mono_family())
         font.setStyleHint(QFont.StyleHint.Monospace)
-        font.setPointSize(11)
+        font.setPointSize(EDITOR_POINT_SIZE)
         self.setFont(font)
         self.setTabStopDistance(self.fontMetrics().horizontalAdvance(' ') * len(INDENT))
         self.document().setDocumentMargin(18)
@@ -64,11 +66,12 @@ class MarkdownEditor(QPlainTextEdit):
         cursor.endEditBlock()
 
         # Keep the original text selected so wrapping can be repeated,
-        # e.g. * then * again for **bold**
+        # e.g. * then * again for **bold**. Positions come from the cursor:
+        # Qt counts UTF-16 units, so len() is short by one per emoji.
+        end = cursor.position() - len(closing)
         inner = self.textCursor()
         inner.setPosition(start + len(opening))
-        inner.setPosition(start + len(opening) + len(selected),
-                          QTextCursor.MoveMode.KeepAnchor)
+        inner.setPosition(end, QTextCursor.MoveMode.KeepAnchor)
         self.setTextCursor(inner)
 
     def shift_lines(self, dedent):
@@ -105,6 +108,7 @@ class MarkdownEditor(QPlainTextEdit):
         # Restore a selection covering the same lines
         selection = self.textCursor()
         selection.setPosition(first.position())
-        selection.setPosition(last.position() + len(last.text()),
+        # length() is in Qt's units and counts the line break, unlike len()
+        selection.setPosition(last.position() + last.length() - 1,
                               QTextCursor.MoveMode.KeepAnchor)
         self.setTextCursor(selection)

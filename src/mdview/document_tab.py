@@ -18,9 +18,12 @@ class DocumentTab(QWidget):
         self.rendered = False
         self.mtime = None
         self.editing = False
+        # Why the file could not be read on the last render, if it couldn't
+        self.read_error = None
+        # The markdown the view was last rendered from, for scroll syncing
+        self.rendered_source = None
 
         self.browser = MarkdownBrowser(file_path)
-        self.browser.setOpenExternalLinks(True)
         self.browser.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.browser.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.browser.verticalScrollBar().setCursor(Qt.CursorShape.PointingHandCursor)
@@ -42,6 +45,10 @@ class DocumentTab(QWidget):
 
     def mark_clean(self):
         self._clean_text = self.editor.toPlainText()
+
+    def revert(self):
+        """Throw the edits away: back to the last loaded or saved text."""
+        self.set_editor_text(self._clean_text)
 
     def current_view(self):
         return self.editor if self.editing else self.browser

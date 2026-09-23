@@ -2,6 +2,8 @@
 
 from PyQt6.QtGui import QColor
 
+from .fonts import mono_stack, ui_stack
+
 
 def button_style(color, hover, pressed=None):
     if not pressed:
@@ -58,6 +60,22 @@ def ghost_button_style(color, bg, hover_bg, disabled_color=None):
     """
 
 
+def tooltip_stylesheet(colors, is_dark):
+    """Tooltips are top-level widgets, so this belongs on the application:
+    a window stylesheet never reaches them and they keep the system palette.
+    A tooltip floats over the document, so it gets its own shade and a hard
+    edge instead of the palette's low-contrast greys."""
+    return f"""
+        QToolTip {{
+            background-color: {is_dark and '#3c3c41' or '#ffffff'};
+            color: {colors['text_main']};
+            border: 1px solid {is_dark and '#ffffff' or '#000000'};
+            border-radius: 5px;
+            padding: 5px 8px;
+        }}
+    """
+
+
 def app_stylesheet(colors, is_dark):
     """Qt style sheet for the window chrome: toolbar, tabs, menus, search bar."""
     sb_handle = is_dark and '#555555' or '#bdc3c7'
@@ -74,6 +92,8 @@ def app_stylesheet(colors, is_dark):
             background-color: {colors['bg_main']}; 
         }}
 
+        {tooltip_stylesheet(colors, is_dark)}
+
         QMainWindow::separator {{
             width: 0px;
             height: 0px;
@@ -81,43 +101,50 @@ def app_stylesheet(colors, is_dark):
             padding: 0px;
         }}
 
-        /* Modern ComboBox */
+        /* Theme picker: a chip like the toolbar buttons, with a list below */
         QComboBox {{
-            background: {colors['bg_tab']};
+            background-color: {colors['btn_bg']};
             color: {colors['text_main']};
-            border: 1px solid {colors['border']};
+            border: none;
             border-radius: 6px;
-            padding: 5px 30px 5px 15px;
-            min-width: 100px;
-            max-width: 130px;
+            padding: 6px 30px 6px 10px;
+            font-size: 13px;
+            font-weight: 600;
+            min-width: 92px;
+            combobox-popup: 0;
         }}
-        QComboBox:hover {{
-            border-color: {colors['accent']};
+        QComboBox:hover, QComboBox:on {{
+            background-color: {colors['btn_hover']};
         }}
         QComboBox::drop-down {{
             border: none;
+            width: 0px;
         }}
         QComboBox::down-arrow {{
             image: none;
         }}
-
+        QComboBoxPrivateContainer {{
+            background: transparent;
+            border: none;
+        }}
         QComboBox QAbstractItemView {{
             background-color: {colors['bg_tab_pane']};
             color: {colors['text_main']};
-            selection-background-color: {colors['accent']};
-            selection-color: white;
             border: 1px solid {colors['border']};
+            border-radius: 8px;
+            padding: 4px;
             outline: none;
         }}
         QComboBox QAbstractItemView::item {{
-            padding: 6px 15px;
-            margin: 0px;
-            background-color: {colors['bg_tab_pane']};
-            color: {colors['text_main']};
+            /* Room on the right for the check beside the theme in use */
+            padding: 6px 34px 6px 10px;
+            border-radius: 5px;
+            min-height: 18px;
         }}
+        QComboBox QAbstractItemView::item:hover,
         QComboBox QAbstractItemView::item:selected {{
-            background-color: {colors['accent']};
-            color: white;
+            background-color: {colors['btn_hover']};
+            color: {colors['text_main']};
         }}
 
         /* ScrollBar Styling */
@@ -165,7 +192,7 @@ def app_stylesheet(colors, is_dark):
             background: none;
         }}
 
-        /* Tabs — flat strip with an accent underline on the active tab */
+        /* Tabs — rounded chips, the active one filled like a toolbar button */
         QTabWidget {{
             border: none;
         }}
@@ -180,11 +207,11 @@ def app_stylesheet(colors, is_dark):
         }}
         QTabBar::tab {{
             background: transparent;
-            padding: 11px 18px;
-            margin: 0px 4px 0px 0px;
+            padding: 7px 16px;
+            margin: 6px 2px 6px 0px;
             color: {is_dark and '#9a9a9a' or '#6c757d'};
             border: none;
-            border-bottom: 3px solid transparent;
+            border-radius: 8px;
         }}
         QTabBar::tab:first {{
             margin-left: 8px;
@@ -248,15 +275,13 @@ def app_stylesheet(colors, is_dark):
             background: {colors['bg_tab']};
         }}
         QTabBar::tab:selected {{
-            background: transparent;
+            background: {is_dark and colors['btn_bg'] or colors['bg_tab_pane']};
             color: {colors['accent']};
             font-weight: bold;
-            border-bottom: 3px solid {colors['accent']};
         }}
         QTabBar::tab:hover:!selected {{
-            background: transparent;
+            background: {is_dark and '#2f2f33' or '#e4e8ed'};
             color: {colors['text_main']};
-            border-bottom: 3px solid {is_dark and '#3d3d3d' or '#ced4da'};
         }}
 
         /* Archive: the status strip along the bottom and the drawer it opens */
@@ -326,6 +351,16 @@ def app_stylesheet(colors, is_dark):
     """
 
 
+def code_text_color(is_dark):
+    """The colour of inline code text, shared with render.style_copy_links."""
+    return '#4ec9b0' if is_dark else '#476582'
+
+
+def table_border_color(is_dark):
+    """The tables' outline, shared with the rounded corners the browser paints."""
+    return '#444' if is_dark else '#ced4da'
+
+
 def markdown_css(colors, is_dark):
     """CSS injected ahead of the rendered HTML of a document."""
 
@@ -340,7 +375,7 @@ def markdown_css(colors, is_dark):
     html_style = f"""
     <style>
         body {{ 
-            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+            font-family: {ui_stack()};
             color: {colors['html_text']}; 
             line-height: 1.7; 
             padding: 40px; 
@@ -357,14 +392,14 @@ def markdown_css(colors, is_dark):
             border-radius: 8px; 
             overflow-x: auto; 
             border: 1px solid {colors['pre_border']};
-            font-family: 'Fira Code', 'Consolas', monospace;
+            font-family: {mono_stack()};
         }}
         code {{ 
             background: {colors['code_bg']}; 
             padding: 3px 6px; 
             border-radius: 4px; 
-            font-family: 'Consolas', monospace;
-            color: {is_dark and '#4ec9b0' or '#476582'};
+            font-family: {mono_stack()};
+            color: {code_text_color(is_dark)};
         }}
         h1, h2, h3, h4, h5, h6 {{ 
             color: {is_dark and '#ffffff' or '#1a252f'}; 
@@ -380,8 +415,7 @@ def markdown_css(colors, is_dark):
             border-collapse: collapse; 
             width: 100%; 
             margin: 30px 0; 
-            border: 2px solid {is_dark and '#444' or '#ced4da'};
-            border-radius: 12px;
+            border: 2px solid {table_border_color(is_dark)};
             background-color: {colors['html_bg']};
         }}
         th, td {{ 

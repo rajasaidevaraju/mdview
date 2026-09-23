@@ -2,11 +2,11 @@
 
 import re
 
-# Qt's rich text supports neither :nth-child nor a background on <tr>, so the
-# alternating shading has to be baked into the cells of every other body row
 BODY = re.compile(r"<tbody>(.*?)</tbody>", re.DOTALL | re.IGNORECASE)
 ROW = re.compile(r"<tr[^>]*>.*?</tr>", re.DOTALL | re.IGNORECASE)
 CELL = re.compile(r"<td(?=[\s>])", re.IGNORECASE)
+
+COPY_LINK = re.compile(r'<a href="copy:', re.IGNORECASE)
 
 
 def shade_table_rows(html, color):
@@ -26,3 +26,9 @@ def shade_table_rows(html, color):
         return "<tbody>" + "".join(rows) + "</tbody>"
 
     return BODY.sub(shade_body, html)
+
+
+def style_copy_links(html, color):
+    """Keep copy: links looking like the inline code they wrap."""
+    return COPY_LINK.sub(
+        f'<a style="color: {color}; text-decoration: none;" href="copy:', html)
