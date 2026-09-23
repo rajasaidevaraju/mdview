@@ -202,13 +202,14 @@ class MarkdownViewer(QMainWindow):
         show_message(self, heading, text, self.colors, self.is_dark, kind)
 
     def toolbar_button_colors(self):
-        """One accent per action, kept legible against either background."""
+        """The theme's primary colour for the everyday actions."""
         return {
             self.refresh_btn: ("refresh", self.colors['accent']),
-            self.new_btn: ("plus", self.is_dark and '#b392f0' or '#6f42c1'),
-            self.edit_btn: ("edit", self.is_dark and '#e8a33d' or '#c9700d'),
-            self.save_btn: ("save", self.is_dark and '#4ec98a' or '#1e8449'),
-            self.archive_btn: ("archive", self.is_dark and '#8ab4f8' or '#1a6fb5'),
+            self.new_btn: ("plus", self.colors['accent']),
+            self.edit_btn: ("edit", self.colors['accent']),
+            # Save keeps its green: it signals there is unsaved work
+            self.save_btn: ("save", self.is_dark and '#4ec98a' or '#1a7f37'),
+            self.archive_btn: ("archive", self.colors['accent']),
             self.terminal_btn: ("terminal", self.is_dark and '#9aa5b1' or '#4a5568'),
         }
 
@@ -892,7 +893,7 @@ class MarkdownViewer(QMainWindow):
                 background-color: {self.colors['html_bg']};
                 color: {self.colors['html_text']};
                 border: none;
-                selection-background-color: {self.colors['accent']};
+                selection-background-color: {self.colors['selection_bg']};
                 selection-color: white;
             }}
         """)

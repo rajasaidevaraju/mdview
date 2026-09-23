@@ -3,6 +3,7 @@
 from PyQt6.QtGui import QColor
 
 from .fonts import mono_stack, ui_stack
+from .theme import theme_colors
 
 
 def button_style(color, hover, pressed=None):
@@ -18,7 +19,6 @@ def button_style(color, hover, pressed=None):
             border: none;
             border-radius: 6px;
             padding: 7px 16px;
-            font-weight: bold;
             font-size: 13px;
             margin-left: 5px;
         }}
@@ -44,7 +44,6 @@ def ghost_button_style(color, bg, hover_bg, disabled_color=None):
             border: none;
             border-radius: 6px;
             padding: 7px 14px;
-            font-weight: bold;
             font-size: 13px;
             margin-left: 5px;
         }}
@@ -67,9 +66,9 @@ def tooltip_stylesheet(colors, is_dark):
     edge instead of the palette's low-contrast greys."""
     return f"""
         QToolTip {{
-            background-color: {is_dark and '#3c3c41' or '#ffffff'};
+            background-color: {colors['tooltip_bg']};
             color: {colors['text_main']};
-            border: 1px solid {is_dark and '#ffffff' or '#000000'};
+            border: 1px solid {colors['tooltip_border']};
             border-radius: 5px;
             padding: 5px 8px;
         }}
@@ -78,8 +77,8 @@ def tooltip_stylesheet(colors, is_dark):
 
 def app_stylesheet(colors, is_dark):
     """Qt style sheet for the window chrome: toolbar, tabs, menus, search bar."""
-    sb_handle = is_dark and '#555555' or '#bdc3c7'
-    sb_hover = is_dark and '#777777' or '#95a5a6'
+    sb_handle = colors['scrollbar']
+    sb_hover = colors['scrollbar_hover']
 
     return f"""
         QToolBar {{
@@ -109,7 +108,6 @@ def app_stylesheet(colors, is_dark):
             border-radius: 6px;
             padding: 6px 30px 6px 10px;
             font-size: 13px;
-            font-weight: 600;
             min-width: 92px;
             combobox-popup: 0;
         }}
@@ -209,7 +207,7 @@ def app_stylesheet(colors, is_dark):
             background: transparent;
             padding: 7px 16px;
             margin: 6px 2px 6px 0px;
-            color: {is_dark and '#9a9a9a' or '#6c757d'};
+            color: {colors['text_muted']};
             border: none;
             border-radius: 8px;
         }}
@@ -227,7 +225,7 @@ def app_stylesheet(colors, is_dark):
             padding: 5px 25px 5px 10px;
         }}
         QMenu::item:selected {{
-            background-color: {colors['accent']};
+            background-color: {colors['selection_bg']};
             color: white;
         }}
         QMenu::item:disabled {{
@@ -244,7 +242,7 @@ def app_stylesheet(colors, is_dark):
             margin: 4px 8px;
         }}
         QTextBrowser {{
-            selection-background-color: {colors['accent']};
+            selection-background-color: {colors['selection_bg']};
             selection-color: white;
         }}
 
@@ -269,18 +267,16 @@ def app_stylesheet(colors, is_dark):
             border: none;
             border-radius: 4px;
             padding: 4px 8px;
-            font-weight: bold;
         }}
         #searchBar QPushButton:hover {{
             background: {colors['bg_tab']};
         }}
         QTabBar::tab:selected {{
-            background: {is_dark and colors['btn_bg'] or colors['bg_tab_pane']};
-            color: {colors['accent']};
-            font-weight: bold;
+            background: {colors['tab_selected_bg']};
+            color: {colors['tab_selected_text']};
         }}
         QTabBar::tab:hover:!selected {{
-            background: {is_dark and '#2f2f33' or '#e4e8ed'};
+            background: {colors['tab_hover_bg']};
             color: {colors['text_main']};
         }}
 
@@ -299,7 +295,7 @@ def app_stylesheet(colors, is_dark):
             background: transparent;
         }}
         #archiveStripHint {{
-            color: {is_dark and '#9a9a9a' or '#6c757d'};
+            color: {colors['text_muted']};
             font-size: 11px;
         }}
         #archiveDrawer {{
@@ -312,7 +308,7 @@ def app_stylesheet(colors, is_dark):
             border-bottom: 1px solid {colors['border']};
         }}
         #archiveSubtitle {{
-            color: {is_dark and '#9a9a9a' or '#6c757d'};
+            color: {colors['text_muted']};
             font-size: 11px;
             background: transparent;
         }}
@@ -353,23 +349,18 @@ def app_stylesheet(colors, is_dark):
 
 def code_text_color(is_dark):
     """The colour of inline code text, shared with render.style_copy_links."""
-    return '#4ec9b0' if is_dark else '#476582'
+    return theme_colors(is_dark)['code_text']
 
 
 def table_border_color(is_dark):
     """The tables' outline, shared with the rounded corners the browser paints."""
-    return '#444' if is_dark else '#ced4da'
+    return theme_colors(is_dark)['table_border']
 
 
 def markdown_css(colors, is_dark):
     """CSS injected ahead of the rendered HTML of a document."""
 
-    # Syntax Highlight Colors
-    kw = is_dark and '#569cd6' or '#0033bb'
-    st = is_dark and '#ce9178' or '#003366'
-    nm = is_dark and '#b5cea8' or '#c03131'
-    op = is_dark and '#d4d4d4' or '#333333'
-    fn = is_dark and '#dcdcaa' or '#006699'
+    syn = DARK_SYNTAX if is_dark else LIGHT_SYNTAX
 
     # Premium CSS for the content
     html_style = f"""
@@ -401,14 +392,21 @@ def markdown_css(colors, is_dark):
             font-family: {mono_stack()};
             color: {code_text_color(is_dark)};
         }}
+        /* Code inside a block sits on the block's own background, not on
+           a chip per line */
+        pre code {{
+            background: transparent;
+            padding: 0px;
+            color: {colors['html_text']};
+        }}
         h1, h2, h3, h4, h5, h6 {{ 
-            color: {is_dark and '#ffffff' or '#1a252f'}; 
+            color: {colors['heading']}; 
             margin-top: 1.8em; 
             margin-bottom: 0.8em;
             font-weight: 700;
         }}
-        h1 {{ font-size: 2.5em; border-bottom: 3px solid {colors['accent']}; padding-bottom: 15px; }}
-        h2 {{ font-size: 1.8em; border-bottom: 1px solid {is_dark and '#333' or '#e2e8f0'}; padding-bottom: 8px; }}
+        h1 {{ font-size: 2.5em; border-bottom: 2px solid {colors['accent']}; padding-bottom: 15px; }}
+        h2 {{ font-size: 1.8em; border-bottom: 1px solid {colors['divider']}; padding-bottom: 8px; }}
 
         /* Tables */
         table {{ 
@@ -422,11 +420,11 @@ def markdown_css(colors, is_dark):
             padding: 12px 15px; 
             text-align: left; 
             color: {colors['html_text']};
-            border: 1px solid {is_dark and '#444' or '#ced4da'};
+            border: 1px solid {colors['table_border']};
         }}
         th {{ 
             background-color: {colors['table_header_bg']}; 
-            color: {is_dark and '#ffffff' or '#1a252f'}; 
+            color: {colors['table_header_text']}; 
             font-weight: 700; 
             text-transform: uppercase; 
             font-size: 0.85em; 
@@ -439,74 +437,102 @@ def markdown_css(colors, is_dark):
             border-left: 5px solid {colors['accent']}; 
             padding: 10px 20px; 
             background: {colors['blockquote_bg']}; 
-            color: {is_dark and '#999' or '#5d6d7e'}; 
+            color: {colors['quote_text']}; 
             margin: 20px 0;
             font-style: italic;
         }}
         img {{ max-width: 100%; height: auto; border-radius: 8px; margin: 20px 0; }}
 
         /* Syntax Highlighting */
-        .codehilite .hll {{ background-color: #ffffcc }}
-        .codehilite .c {{ color: #60a0b0; font-style: italic }}
-        .codehilite .err {{ border: 1px solid #FF0000 }}
-        .codehilite .k {{ color: {kw}; font-weight: bold }}
-        .codehilite .o {{ color: {op} }}
-        .codehilite .cm {{ color: #60a0b0; font-style: italic }}
-        .codehilite .cp {{ color: #007020 }}
-        .codehilite .c1 {{ color: #60a0b0; font-style: italic }}
-        .codehilite .cs {{ color: #60a0b0; background-color: #fff0f0 }}
-        .codehilite .gd {{ background-color: #A00000; color: #ffffff }}
+        .codehilite .hll {{ background-color: {syn['hll']} }}
+        .codehilite .c {{ color: {syn['comment']}; font-style: italic }}
+        .codehilite .err {{ border: 1px solid {syn['error']} }}
+        .codehilite .k {{ color: {syn['keyword']}; font-weight: bold }}
+        .codehilite .o {{ color: {syn['operator']} }}
+        .codehilite .cm {{ color: {syn['comment']}; font-style: italic }}
+        .codehilite .cp {{ color: {syn['preproc']} }}
+        .codehilite .c1 {{ color: {syn['comment']}; font-style: italic }}
+        .codehilite .cs {{ color: {syn['comment']}; background-color: {syn['comment_special_bg']} }}
+        .codehilite .gd {{ background-color: {syn['deleted_bg']}; color: #ffffff }}
         .codehilite .ge {{ font-style: italic }}
-        .codehilite .gr {{ color: #FF0000 }}
-        .codehilite .gh {{ color: #000080; font-weight: bold }}
-        .codehilite .gi {{ background-color: #00A000; color: #ffffff }}
-        .codehilite .go {{ color: #888888 }}
-        .codehilite .gp {{ color: #c65d09; font-weight: bold }}
+        .codehilite .gr {{ color: {syn['error']} }}
+        .codehilite .gh {{ color: {syn['heading']}; font-weight: bold }}
+        .codehilite .gi {{ background-color: {syn['inserted_bg']}; color: #ffffff }}
+        .codehilite .go {{ color: {syn['output']} }}
+        .codehilite .gp {{ color: {syn['prompt']}; font-weight: bold }}
         .codehilite .gs {{ font-weight: bold }}
-        .codehilite .gu {{ color: #800080; font-weight: bold }}
-        .codehilite .gt {{ color: #0044DD }}
-        .codehilite .kc {{ color: {kw}; font-weight: bold }}
-        .codehilite .kd {{ color: {kw}; font-weight: bold }}
-        .codehilite .kn {{ color: {kw}; font-weight: bold }}
-        .codehilite .kp {{ color: {kw} }}
-        .codehilite .kr {{ color: {kw}; font-weight: bold }}
-        .codehilite .kt {{ color: #902000 }}
-        .codehilite .m {{ color: {nm} }}
-        .codehilite .s {{ color: {st} }}
-        .codehilite .na {{ color: #4070a0 }}
-        .codehilite .nb {{ color: {kw} }}
-        .codehilite .nc {{ color: #0e84b5; font-weight: bold }}
-        .codehilite .no {{ color: #60add5 }}
-        .codehilite .nd {{ color: #555555; font-weight: bold }}
-        .codehilite .ni {{ color: #d55537; font-weight: bold }}
-        .codehilite .ne {{ color: #007020 }}
-        .codehilite .nf {{ color: {fn} }}
-        .codehilite .nl {{ color: #0020a0; font-weight: bold }}
-        .codehilite .nn {{ color: #0e84b5; font-weight: bold }}
-        .codehilite .nt {{ color: #062873; font-weight: bold }}
-        .codehilite .nv {{ color: #bb60d5 }}
-        .codehilite .ow {{ color: #007020; font-weight: bold }}
-        .codehilite .w {{ color: #bbbbbb }}
-        .codehilite .mf {{ color: {nm} }}
-        .codehilite .mh {{ color: {nm} }}
-        .codehilite .mi {{ color: {nm} }}
-        .codehilite .mo {{ color: {nm} }}
-        .codehilite .sb {{ color: {st} }}
-        .codehilite .sc {{ color: {st} }}
-        .codehilite .sd {{ color: {st}; font-style: italic }}
-        .codehilite .s2 {{ color: {st} }}
-        .codehilite .se {{ color: #bb6622; font-weight: bold }}
-        .codehilite .sh {{ color: {st} }}
-        .codehilite .si {{ color: #70a0d0; font-style: italic }}
-        .codehilite .sx {{ color: #007020 }}
-        .codehilite .sr {{ color: #235388 }}
-        .codehilite .s1 {{ color: {st} }}
-        .codehilite .ss {{ color: #517918 }}
-        .codehilite .bp {{ color: #007020 }}
-        .codehilite .vc {{ color: #bb60d5 }}
-        .codehilite .vg {{ color: #bb60d5 }}
-        .codehilite .vi {{ color: #bb60d5 }}
-        .codehilite .il {{ color: {nm} }}
+        .codehilite .gu {{ color: {syn['subheading']}; font-weight: bold }}
+        .codehilite .gt {{ color: {syn['traceback']} }}
+        .codehilite .kc {{ color: {syn['keyword']}; font-weight: bold }}
+        .codehilite .kd {{ color: {syn['keyword']}; font-weight: bold }}
+        .codehilite .kn {{ color: {syn['keyword']}; font-weight: bold }}
+        .codehilite .kp {{ color: {syn['keyword']} }}
+        .codehilite .kr {{ color: {syn['keyword']}; font-weight: bold }}
+        .codehilite .kt {{ color: {syn['type']} }}
+        .codehilite .m {{ color: {syn['number']} }}
+        .codehilite .s {{ color: {syn['string']} }}
+        .codehilite .na {{ color: {syn['attribute']} }}
+        .codehilite .nb {{ color: {syn['builtin']} }}
+        .codehilite .nc {{ color: {syn['class_']}; font-weight: bold }}
+        .codehilite .no {{ color: {syn['constant']} }}
+        .codehilite .nd {{ color: {syn['decorator']}; font-weight: bold }}
+        .codehilite .ni {{ color: {syn['entity']}; font-weight: bold }}
+        .codehilite .ne {{ color: {syn['exception']} }}
+        .codehilite .nf {{ color: {syn['function']} }}
+        .codehilite .nl {{ color: {syn['label']}; font-weight: bold }}
+        .codehilite .nn {{ color: {syn['class_']}; font-weight: bold }}
+        .codehilite .nt {{ color: {syn['tag']}; font-weight: bold }}
+        .codehilite .nv {{ color: {syn['variable']} }}
+        .codehilite .ow {{ color: {syn['keyword_op']}; font-weight: bold }}
+        .codehilite .w {{ color: {syn['whitespace']} }}
+        .codehilite .mf {{ color: {syn['number']} }}
+        .codehilite .mh {{ color: {syn['number']} }}
+        .codehilite .mi {{ color: {syn['number']} }}
+        .codehilite .mo {{ color: {syn['number']} }}
+        .codehilite .sb {{ color: {syn['string']} }}
+        .codehilite .sc {{ color: {syn['string']} }}
+        .codehilite .sd {{ color: {syn['string']}; font-style: italic }}
+        .codehilite .s2 {{ color: {syn['string']} }}
+        .codehilite .se {{ color: {syn['escape']}; font-weight: bold }}
+        .codehilite .sh {{ color: {syn['string']} }}
+        .codehilite .si {{ color: {syn['interpolation']}; font-style: italic }}
+        .codehilite .sx {{ color: {syn['preproc']} }}
+        .codehilite .sr {{ color: {syn['regex']} }}
+        .codehilite .s1 {{ color: {syn['string']} }}
+        .codehilite .ss {{ color: {syn['symbol']} }}
+        .codehilite .bp {{ color: {syn['builtin_pseudo']} }}
+        .codehilite .vc {{ color: {syn['variable']} }}
+        .codehilite .vg {{ color: {syn['variable']} }}
+        .codehilite .vi {{ color: {syn['variable']} }}
+        .codehilite .il {{ color: {syn['number']} }}
     </style>
     """
     return html_style
+
+
+# Pygments token colours: GitHub's light palette, and One Dark for dark mode.
+LIGHT_SYNTAX = {
+    'keyword': '#cf222e', 'string': '#0a3069', 'number': '#0550ae', 'operator': '#1f2328',
+    'function': '#8250df', 'comment': '#6e7781', 'comment_special_bg': 'transparent',
+    'preproc': '#cf222e', 'type': '#953800', 'attribute': '#0550ae', 'builtin': '#0550ae',
+    'class_': '#953800', 'constant': '#0550ae', 'decorator': '#8250df', 'entity': '#116329',
+    'exception': '#953800', 'label': '#cf222e', 'tag': '#116329', 'variable': '#953800',
+    'keyword_op': '#cf222e', 'whitespace': '#d0d7de', 'escape': '#0a3069',
+    'interpolation': '#0550ae', 'regex': '#116329', 'symbol': '#0550ae',
+    'builtin_pseudo': '#0550ae', 'hll': '#fff8c5', 'error': '#cf222e',
+    'deleted_bg': '#cf222e', 'inserted_bg': '#1a7f37', 'heading': '#0550ae',
+    'subheading': '#8250df', 'traceback': '#cf222e', 'prompt': '#6e7781', 'output': '#6e7781',
+}
+
+DARK_SYNTAX = {
+    'keyword': '#c678dd', 'string': '#98c379', 'number': '#d19a66', 'operator': '#abb2bf',
+    'function': '#61afef', 'comment': '#7f848e', 'comment_special_bg': 'transparent',
+    'preproc': '#c678dd', 'type': '#e5c07b', 'attribute': '#d19a66', 'builtin': '#56b6c2',
+    'class_': '#e5c07b', 'constant': '#d19a66', 'decorator': '#61afef', 'entity': '#e06c75',
+    'exception': '#e06c75', 'label': '#e06c75', 'tag': '#e06c75', 'variable': '#e06c75',
+    'keyword_op': '#c678dd', 'whitespace': '#3a404b', 'escape': '#56b6c2',
+    'interpolation': '#56b6c2', 'regex': '#56b6c2', 'symbol': '#56b6c2',
+    'builtin_pseudo': '#e5c07b', 'hll': '#2c313a', 'error': '#e06c75',
+    'deleted_bg': '#8b3a42', 'inserted_bg': '#3f6b3a', 'heading': '#61afef',
+    'subheading': '#c678dd', 'traceback': '#e06c75', 'prompt': '#7f848e', 'output': '#7f848e',
+}
