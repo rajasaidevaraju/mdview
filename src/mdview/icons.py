@@ -5,6 +5,8 @@ substituted for the requested colour before rendering, so one source works for
 both themes.
 """
 
+from functools import lru_cache
+
 from PyQt6.QtCore import QByteArray, QSize, Qt
 from PyQt6.QtGui import QIcon, QPainter, QPixmap
 from PyQt6.QtSvg import QSvgRenderer
@@ -27,6 +29,8 @@ ICONS = {
     "alert-circle": f'<svg {_STROKE}><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>',
     "info": f'<svg {_STROKE}><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>',
     "check": f'<svg {_STROKE}><polyline points="20 6 9 17 4 12"/></svg>',
+    # From Lucide (ISC), Feather's successor: Feather itself has no keyboard
+    "keyboard": f'<svg {_STROKE}><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M6 8h.01M10 8h.01M14 8h.01M18 8h.01M8 12h.01M12 12h.01M16 12h.01M7 16h10"/></svg>',
     "sun": f'<svg {_STROKE}><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>',
     "moon": f'<svg {_STROKE}><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>',
     "monitor": f'<svg {_STROKE}><rect x="2" y="3" width="20" height="14" rx="2" ry="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>',
@@ -39,6 +43,7 @@ def svg_markup(name, color):
     return ICONS[name].replace("currentColor", color)
 
 
+@lru_cache(maxsize=256)
 def svg_pixmap(name, color, size=18, ratio=1.0):
     renderer = QSvgRenderer(QByteArray(svg_markup(name, color).encode()))
     pixmap = QPixmap(QSize(int(size * ratio), int(size * ratio)))
@@ -50,5 +55,6 @@ def svg_pixmap(name, color, size=18, ratio=1.0):
     return pixmap
 
 
+@lru_cache(maxsize=256)
 def svg_icon(name, color, size=18):
     return QIcon(svg_pixmap(name, color, size))

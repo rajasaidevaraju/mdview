@@ -17,11 +17,10 @@ from PyQt6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QListWidget,
 from .browser import MarkdownBrowser
 from .dialogs import ERROR, show_message
 from .icons import svg_icon, svg_pixmap
+from .shortcuts import ARCHIVE_SHORTCUT, DRAWER_SHORTCUT
 from .styles import ghost_button_style, table_border_color
 from .textfiles import NotUtf8Error, read_text
 
-ARCHIVE_SHORTCUT = "Ctrl+Shift+A"
-DRAWER_SHORTCUT = "Ctrl+Shift+B"
 
 
 def display_title(filename):

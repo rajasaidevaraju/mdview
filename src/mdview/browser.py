@@ -39,6 +39,10 @@ class MarkdownBrowser(QTextBrowser):
         self._hover_frag = None
         self.code_hover_color = "#007acc"
         self.table_colors = None
+        self._table_rects = None
+        self.document().contentsChanged.connect(self._forget_table_rects)
+        self.document().documentLayout().documentSizeChanged.connect(
+            self._forget_table_rects)
         # Copy links are handled here, so nothing may open them as URLs
         self.setOpenLinks(False)
         self.setOpenExternalLinks(False)
@@ -186,26 +190,39 @@ class MarkdownBrowser(QTextBrowser):
             return (first.left() - fmt.leftPadding(), first.top() - fmt.topPadding(),
                     last.right() + fmt.rightPadding(), last.bottom() + fmt.bottomPadding())
 
-        left = min(edges(table.cellAt(r, 0))[0] for r in range(rows))
-        top = min(edges(table.cellAt(0, c))[1] for c in range(columns))
-        right = max(edges(table.cellAt(r, columns - 1))[2] for r in range(rows))
-        bottom = max(edges(table.cellAt(rows - 1, c))[3] for c in range(columns))
+        first = [edges(table.cellAt(0, c)) for c in range(columns)]
+        last = [edges(table.cellAt(rows - 1, c)) for c in range(columns)]
+        left = min(e[0] for e in first)
+        top = min(e[1] for e in first)
+        right = max(e[2] for e in first)
+        bottom = max(e[3] for e in last)
         return QRectF(left - border, top - border,
                       right - left + 2 * border, bottom - top + 2 * border)
+
+    def _forget_table_rects(self, *_):
+        self._table_rects = None
+
+    def resizeEvent(self, event):
+        # A new width reflows every table
+        self._table_rects = None
+        super().resizeEvent(event)
+
+    def table_rects(self):
+        if self._table_rects is None:
+            layout = self.document().documentLayout()
+            rects = (self._table_rect(table, layout)
+                     for table in self._tables(self.document().rootFrame()))
+            self._table_rects = [rect for rect in rects if rect is not None]
+        return self._table_rects
 
     def _paint_table_corners(self, painter):
         """Round each table off: mask its square corners with the page colour,
         then draw the outline again as a rounded rectangle."""
-        document = self.document()
-        layout = document.documentLayout()
         offset = (-self.horizontalScrollBar().value(), -self.verticalScrollBar().value())
         visible = QRectF(self.viewport().rect())
         background, border = self.table_colors
         half = TABLE_BORDER / 2
-        for table in self._tables(document.rootFrame()):
-            rect = self._table_rect(table, layout)
-            if rect is None:
-                continue
+        for rect in self.table_rects():
             rect = rect.translated(*offset)
             if not rect.intersects(visible):
                 continue

@@ -6,7 +6,7 @@ import os
 import markdown
 from PyQt6 import sip
 from PyQt6.QtCore import Qt, QSettings, QSize, QTimer
-from PyQt6.QtGui import QIcon, QKeySequence, QShortcut
+from PyQt6.QtGui import QIcon
 from PyQt6.QtWidgets import (QApplication, QFileDialog,
                              QLabel,
                              QMainWindow, QPushButton, QSizePolicy,
@@ -14,8 +14,7 @@ from PyQt6.QtWidgets import (QApplication, QFileDialog,
                              QToolButton, QVBoxLayout, QWidget)
 
 from .archive import ArchiveStore
-from .archive_panel import (ARCHIVE_SHORTCUT, DRAWER_SHORTCUT, ArchiveDrawer,
-                            ArchiveStrip)
+from .archive_panel import ArchiveDrawer, ArchiveStrip
 from .context_menu import ContextMenu
 from .dialogs import (CANCEL, ERROR, INFO, SAVE, ask_archive,
                       ask_convert_to_utf8, ask_save_changes, show_message)
@@ -26,6 +25,8 @@ from .render import shade_table_rows, style_copy_links
 from .scroll_sync import (editor_anchor, scroll_editor_to_line,
                           scroll_view_to_line, view_top_line)
 from .search import SearchBar
+from .shortcuts import (ARCHIVE_SHORTCUT, DRAWER_SHORTCUT, SHORTCUTS_SHORTCUT,
+                        register_shortcuts, show_shortcuts)
 from .styles import (app_stylesheet, code_text_color, ghost_button_style,
                      markdown_css, table_border_color, tooltip_stylesheet)
 from .terminal import open_terminal
@@ -35,6 +36,11 @@ from .theme_picker import ThemePicker
 from .watcher import DocsWatcher
 
 
+
+
+def display_title(filename):
+    """A file's tab label: its name without the .md extension."""
+    return filename[:-3] if filename.lower().endswith(".md") else filename
 
 
 class MarkdownViewer(QMainWindow):
@@ -58,6 +64,7 @@ class MarkdownViewer(QMainWindow):
         # File path -> mtime at which the user was last told it isn't UTF-8,
         # so a re-render (theme change, refresh) doesn't ask all over again
         self._encoding_prompted = {}
+        self._arranging = False
 
         # Persistence
         self.settings = QSettings("Niruthi", "MdView")
@@ -86,7 +93,8 @@ class MarkdownViewer(QMainWindow):
 
         self.refresh_btn = QPushButton(" Refresh")
         self.refresh_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.refresh_btn.clicked.connect(self.load_docs)
+        # An explicit refresh re-reads everything, images in media/ included
+        self.refresh_btn.clicked.connect(lambda: self.load_docs(rerender=True))
         self.toolbar.addWidget(self.refresh_btn)
 
         # Spacer
@@ -163,22 +171,22 @@ class MarkdownViewer(QMainWindow):
         self.watcher.changed.connect(self.handle_fs_change)
 
         # Shortcuts
-        QShortcut(QKeySequence.StandardKey.Find, self, self.search_bar.show_bar)
-        QShortcut(QKeySequence(Qt.Key.Key_Escape), self, self.search_bar.hide_bar)
-        QShortcut(QKeySequence(Qt.Key.Key_F3), self, self.search_bar.find_next)
-        QShortcut(QKeySequence("Shift+F3"), self, self.search_bar.find_prev)
-        QShortcut(QKeySequence.StandardKey.Save, self, self.save_current_file)
-        QShortcut(QKeySequence("Ctrl+E"), self, self.toggle_edit_mode)
-        QShortcut(QKeySequence.StandardKey.New, self, self.new_document)
-        QShortcut(QKeySequence.StandardKey.Close, self, self.close_current_tab)
-        QShortcut(QKeySequence(ARCHIVE_SHORTCUT), self, self.archive_current)
-
-        QShortcut(QKeySequence(DRAWER_SHORTCUT), self, self.toggle_archive)
+        register_shortcuts(self)
         
         # Theme Selector pinned to the right edge of the toolbar
         spacer2 = QWidget()
         spacer2.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         self.toolbar.addWidget(spacer2)
+
+        # Icon only: it sits with the theme picker, away from the document actions
+        self.shortcuts_btn = QPushButton()
+        self.shortcuts_btn.setToolTip(f"Keyboard shortcuts ({SHORTCUTS_SHORTCUT})")
+        self.shortcuts_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.shortcuts_btn.clicked.connect(self.show_shortcuts)
+        self.toolbar.addWidget(self.shortcuts_btn)
+        gap = QWidget()
+        gap.setFixedWidth(6)
+        self.toolbar.addWidget(gap)
         
         self.theme_combo = ThemePicker(self.theme_mode)
         self.theme_combo.currentTextChanged.connect(self.change_theme)
@@ -189,6 +197,9 @@ class MarkdownViewer(QMainWindow):
         self.apply_qss()
         self.apply_archive_colors()
         self.load_docs()
+
+    def show_shortcuts(self):
+        show_shortcuts(self, self.colors, self.is_dark)
 
     def open_project_terminal(self):
         """A shell at the project root, for the commands these docs describe."""
@@ -211,13 +222,17 @@ class MarkdownViewer(QMainWindow):
             self.save_btn: ("save", self.is_dark and '#4ec98a' or '#1a7f37'),
             self.archive_btn: ("archive", self.colors['accent']),
             self.terminal_btn: ("terminal", self.is_dark and '#9aa5b1' or '#4a5568'),
+            self.shortcuts_btn: ("keyboard", self.colors['text_muted']),
         }
 
     def style_toolbar_buttons(self):
         for button, (icon_name, color) in self.toolbar_button_colors().items():
             button.setIcon(svg_icon(icon_name, color))
-            button.setStyleSheet(ghost_button_style(
-                color, self.colors['btn_bg'], self.colors['btn_hover']))
+            style = ghost_button_style(color, self.colors['btn_bg'], self.colors['btn_hover'])
+            if not button.text():
+                # Icon-only: square it up instead of leaving room for a label
+                style += "QPushButton { padding: 7px 9px; }"
+            button.setStyleSheet(style)
 
     def style_theme_combo(self):
         self.theme_combo.apply_colors(self.colors, self.is_dark)
@@ -254,6 +269,9 @@ class MarkdownViewer(QMainWindow):
         self.render_tab(self.tabs.currentIndex(), preserve_scroll=True)
 
     def save_tab_order(self):
+        if self._arranging:
+            # load_docs putting tabs into the saved order, not the user
+            return
         order = []
         for i in range(self.tabs.count()):
             widget = self.tabs.widget(i)
@@ -328,127 +346,141 @@ class MarkdownViewer(QMainWindow):
                 if i == self.tabs.currentIndex():
                     self.render_tab(i, preserve_scroll=True)
 
-    def load_docs(self):
-        # A rebuild drops every file-backed widget, so settle their edits first.
-        # Documents that were never saved have no file to reload from, so they
-        # survive the rebuild instead of being written out.
-        unsaved = [tab for tab in self.document_tabs() if tab.file_path is None]
-        if not self.confirm_discarding_edits(
-                [tab for tab in self.document_tabs() if tab.file_path is not None]):
-            return
+    def load_docs(self, rerender=False):
+        """Bring the tab bar in line with the docs folder.
 
-        # Remember current session's tab if this is a refresh
-        current_idx = self.tabs.currentIndex()
-        current_title = self.tab_title(current_idx) if current_idx >= 0 else None
-        
-        # Block signals so we don't overwrite the 'last_tab' setting while rebuilding
+        Tabs whose file is still there are kept as they are — scroll position,
+        edit mode and unsaved edits included — and re-rendered only if the
+        file changed on disk, or every one of them with `rerender`. Only tabs
+        whose file has gone are closed, so only their edits need settling.
+        """
+        files, problem = self.list_docs()
+        leaving = self.leaving_tabs(files)
+        if not self.confirm_discarding_edits(leaving):
+            return
+        if leaving:
+            # Saving a deleted document brings its file back, and its tab stays
+            files, problem = self.list_docs()
+            leaving = self.leaving_tabs(files)
+
+        previous = self.tabs.currentWidget()
+        # Block signals so we don't overwrite the 'last_tab' setting while
+        # rearranging, and so moves don't save a half-built tab order
         self.tabs.blockSignals(True)
-        # clear() only detaches the pages, so delete them too, or every rebuild
-        # leaks the whole set; never-saved documents are put back afterwards
-        stale = [self.tabs.widget(i) for i in range(self.tabs.count())]
-        self.tabs.clear()
-        for widget in stale:
-            if not any(widget is tab for tab in unsaved):
-                widget.deleteLater()
+        self._arranging = True
+        try:
+            # Drop the tabs with nothing left to show: gone files, old notices
+            for i in reversed(range(self.tabs.count())):
+                widget = self.tabs.widget(i)
+                if not isinstance(widget, DocumentTab) or any(widget is t for t in leaving):
+                    self.tabs.removeTab(i)
+                    widget.deleteLater()
+            if any(previous is t for t in leaving) or not isinstance(previous, DocumentTab):
+                previous = None
 
-        # Watch the folder itself even when there is nothing to open, so tabs
-        # appear as soon as files show up
-        is_folder = os.path.isdir(self.docs_path)
-        self.watcher.watch(self.docs_path if is_folder else None, [])
+            self.archive_store.prune()
+            if self.archive_drawer.isVisible():
+                self.archive_drawer.rebuild()
+            self.update_archive_ui()
 
-        self.archive_store.prune()
-        if self.archive_drawer.isVisible():
-            self.archive_drawer.rebuild()
-        self.update_archive_ui()
+            existing = {tab.file_path: tab for tab in self.document_tabs()
+                        if tab.file_path is not None}
+            order = []
+            for filename in files:
+                path = os.path.join(self.docs_path, filename)
+                tab = existing.get(path)
+                if tab is None:
+                    tab = self.tabs.widget(self.add_tab(display_title(filename), path))
+                elif rerender or (tab.rendered and self.changed_on_disk(tab)):
+                    # Rendering is lazy: only the visible tab pays for this now
+                    tab.rendered = False
+                order.append(tab)
+            # Never-saved documents keep their place after the folder's
+            order += [tab for tab in self.document_tabs() if tab.file_path is None]
+            for position, tab in enumerate(order):
+                index = self.tabs.indexOf(tab)
+                if index != position:
+                    self.tabs.tabBar().moveTab(index, position)
 
-        problem = None
-        if not is_folder:
-            problem = (f"Not a folder: {self.docs_path}\n\nOpen the folder that "
-                       "holds the documents, not a single file."
-                       if os.path.exists(self.docs_path)
-                       else f"Docs folder not found: {self.docs_path}")
-        else:
-            try:
-                names = os.listdir(self.docs_path)
-            except OSError as e:
-                problem = f"Could not read the docs folder: {e}"
-        if problem is not None:
-            label = QLabel(problem)
-            label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            label.setStyleSheet(f"color: {self.colors['text_main']}; font-size: 15px;")
-            self.tabs.addTab(label, "Error")
-            self.restore_unsaved_tabs(unsaved)
+            if problem is not None or not files:
+                self.tabs.insertTab(0, self.notice(problem), "Error" if problem else "Info")
+
+            # Watch the folder itself even when there is nothing to open, so
+            # tabs appear as soon as files show up
+            is_folder = os.path.isdir(self.docs_path)
+            self.watcher.watch(self.docs_path if is_folder else None,
+                               [tab.file_path for tab in order if tab.file_path])
+
+            if previous is not None:
+                self.tabs.setCurrentWidget(previous)
+            else:
+                # First load: back to where the last session left off
+                target = self.settings.value("last_tab")
+                for i in range(self.tabs.count()):
+                    if target and self.tab_title(i) == target:
+                        self.tabs.setCurrentIndex(i)
+                        break
+        finally:
+            self._arranging = False
             self.tabs.blockSignals(False)
-            return
+        # Signals were blocked, so render the visible tab now
+        self.render_tab(self.tabs.currentIndex(), preserve_scroll=True)
+        self.update_edit_ui()
 
-        files = sorted([f for f in names
-                        if f.endswith(".md") and not self.archive_store.is_archived(f)])
-        
-        # Sort based on saved order
+    def list_docs(self):
+        """The documents to show, in tab order, and why there are none if so."""
+        if not os.path.isdir(self.docs_path):
+            return [], (f"Not a folder: {self.docs_path}\n\nOpen the folder that "
+                        "holds the documents, not a single file."
+                        if os.path.exists(self.docs_path)
+                        else f"Docs folder not found: {self.docs_path}")
+        try:
+            names = os.listdir(self.docs_path)
+        except OSError as e:
+            return [], f"Could not read the docs folder: {e}"
+        files = sorted(f for f in names
+                       if f.endswith(".md") and not self.archive_store.is_archived(f))
         saved_order = self.settings.value("tab_order", [])
         if saved_order:
             def sort_key(f):
-                display_title = f[:-3] if f.lower().endswith(".md") else f
                 if f in saved_order:
                     return saved_order.index(f)
-                if display_title in saved_order:
-                    return saved_order.index(display_title)
+                if display_title(f) in saved_order:
+                    return saved_order.index(display_title(f))
                 return 999
             files.sort(key=sort_key)
+        return files, None
 
-        if not files:
-            archived = len(self.archive_store)
-            label = QLabel(f"Every document is archived ({archived}). "
+    def leaving_tabs(self, files):
+        """Open documents whose file is no longer among `files`."""
+        wanted = {os.path.join(self.docs_path, f) for f in files}
+        return [tab for tab in self.document_tabs()
+                if tab.file_path is not None and tab.file_path not in wanted]
+
+    @staticmethod
+    def changed_on_disk(tab):
+        try:
+            return os.path.getmtime(tab.file_path) != tab.mtime
+        except OSError:
+            return True
+
+    def notice(self, problem):
+        """The placeholder page for an empty or unreadable folder."""
+        archived = len(self.archive_store)
+        text = problem or (f"Every document is archived ({archived}). "
                            f"Open the archive ({DRAWER_SHORTCUT}) to read one "
-                           "or bring it back."
-                           if archived else "No .md files found in docs folder.")
-            label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            label.setStyleSheet(f"color: {self.colors['text_main']}; font-size: 15px;")
-            self.tabs.addTab(label, "Info")
-            self.restore_unsaved_tabs(unsaved)
-            self.tabs.blockSignals(False)
-            return
-
-        paths = []
-        for filename in files:
-            file_path = os.path.join(self.docs_path, filename)
-            # Remove .md extension for display
-            display_title = filename[:-3] if filename.lower().endswith(".md") else filename
-            self.add_tab(display_title, file_path)
-            paths.append(file_path)
-
-        self.restore_unsaved_tabs(unsaved)
-
-        # Re-arm the file watcher on what is now open
-        self.watcher.watch(self.docs_path, paths)
-
-        # Determine which tab to select
-        # Priority: 1. Current session title (refresh) > 2. Settings last_tab (restart)
-        target_tab = current_title or self.settings.value("last_tab")
-        
-        if target_tab:
-            for i in range(self.tabs.count()):
-                if self.tab_title(i) == target_tab:
-                    self.tabs.setCurrentIndex(i)
-                    break
-
-        self.tabs.blockSignals(False)
-        # Signals were blocked during the rebuild, so render the visible tab now
-        self.render_tab(self.tabs.currentIndex())
-        self.update_edit_ui()
+                           "or bring it back." if archived
+                           else "No .md files found in docs folder.")
+        label = QLabel(text)
+        label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        label.setStyleSheet(f"color: {self.colors['text_main']}; font-size: 15px;")
+        return label
 
     # --- Editing ---
 
     def document_tabs(self):
         return [tab for tab in (self.tabs.widget(i) for i in range(self.tabs.count()))
                 if isinstance(tab, DocumentTab)]
-
-    def restore_unsaved_tabs(self, tabs):
-        """Put never-saved documents back after the tab list was rebuilt."""
-        for tab in tabs:
-            index = self.tabs.addTab(tab, tab.title + (" •" if tab.is_dirty() else ""))
-            self.add_close_button(tab)
-            self.tabs.setCurrentIndex(index)
 
     def add_close_button(self, tab):
         """Give a never-saved document a cross to dismiss it.
@@ -574,7 +606,7 @@ class MarkdownViewer(QMainWindow):
         tab.file_path = path
         tab.browser.file_path = path
         name = os.path.basename(path)
-        tab.title = name[:-3] if name.lower().endswith(".md") else name
+        tab.title = display_title(name)
         index = self.tabs.indexOf(tab)
         self.tabs.setTabText(index, tab.title)
         self.tabs.tabBar().setTabButton(index, QTabBar.ButtonPosition.RightSide, None)
@@ -860,7 +892,7 @@ class MarkdownViewer(QMainWindow):
     def on_unarchived(self, name):
         """A document came back out of the drawer; put its tab back."""
         self.load_docs()
-        title = name[:-3] if name.lower().endswith(".md") else name
+        title = display_title(name)
         for i in range(self.tabs.count()):
             if self.tab_title(i) == title:
                 self.tabs.setCurrentIndex(i)

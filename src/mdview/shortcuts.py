@@ -1,0 +1,164 @@
+"""Every keyboard shortcut, and the panel that lists them.
+
+The list is the single source: the window registers its shortcuts from it, so
+the panel can never advertise a key that does nothing or miss one that works.
+"""
+
+from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QKeySequence, QShortcut
+from PyQt6.QtWidgets import (QDialog, QGridLayout, QHBoxLayout, QLabel,
+                             QPushButton, QVBoxLayout, QWidget)
+
+from .fonts import mono_stack
+from .icons import svg_icon, svg_pixmap
+from .styles import ghost_button_style
+
+ARCHIVE_SHORTCUT = "Ctrl+Shift+A"
+DRAWER_SHORTCUT = "Ctrl+Shift+B"
+SHORTCUTS_SHORTCUT = "Ctrl+/"
+
+# (group, keys, what it does, window action)
+#
+# `keys` holds alternatives; each is a key sequence such as "Ctrl+Shift+A".
+# `action` is the window attribute path the shortcut runs, or None for keys
+# handled where they are typed (the editor, the find box, the archive list).
+SHORTCUTS = [
+    ("Documents", ("Ctrl+N",), "New document", "new_document"),
+    ("Documents", ("Ctrl+E",), "Edit, or back to the rendered view", "toggle_edit_mode"),
+    ("Documents", ("Ctrl+S",), "Save (while editing)", "save_current_file"),
+    ("Documents", ("Ctrl+W",), "Close an unsaved document", "close_current_tab"),
+
+    ("Editing", ("Tab",), "Indent the selected lines", None),
+    ("Editing", ("Shift+Tab",), "Unindent the selected lines", None),
+    ("Editing", ("`", "*", "_", "~", '"', "'", "(", "[", "{"),
+     "With text selected: wrap it", None),
+
+    ("Find", ("Ctrl+F",), "Find in document", "search_bar.show_bar"),
+    ("Find", ("F3",), "Next match", "search_bar.find_next"),
+    ("Find", ("Shift+F3",), "Previous match", "search_bar.find_prev"),
+    ("Find", ("Esc",), "Close the find bar", "search_bar.hide_bar"),
+
+    ("Archive", (ARCHIVE_SHORTCUT,), "Archive this document", "archive_current"),
+    ("Archive", (DRAWER_SHORTCUT,), "Show or hide the archive", "toggle_archive"),
+    ("Archive", ("Enter",), "Unarchive the selected document (in the list)", None),
+
+    ("App", (SHORTCUTS_SHORTCUT,), "Keyboard shortcuts", "show_shortcuts"),
+    ("App", ("Ctrl+Q",), "Quit", "close"),
+]
+
+# Where each group sits in the panel's two columns
+COLUMNS = (("Documents", "Editing", "App"), ("Find", "Archive"))
+
+
+def register_shortcuts(window):
+    """Bind every shortcut that has a window action."""
+    for _, keys, _, action in SHORTCUTS:
+        if action is None:
+            continue
+        target = window
+        for part in action.split("."):
+            target = getattr(target, part)
+        for key in keys:
+            QShortcut(QKeySequence(key), window, target)
+
+
+def _keycaps(sequence, colors):
+    """One key sequence drawn as caps: Ctrl+Shift+A becomes three."""
+    row = QHBoxLayout()
+    row.setSpacing(3)
+    # A lone "+" would split into nothing; no shortcut here uses it
+    for key in sequence.split("+"):
+        cap = QLabel(key)
+        cap.setStyleSheet(
+            f"QLabel {{ background-color: {colors['btn_bg']}; color: {colors['text_main']};"
+            f" border: 1px solid {colors['border']}; border-bottom-width: 2px;"
+            f" border-radius: 5px; padding: 1px 7px; font-family: {mono_stack()};"
+            f" font-size: 12px; }}")
+        row.addWidget(cap)
+    return row
+
+
+class ShortcutsDialog(QDialog):
+    """Every shortcut, grouped, with its keys drawn as keycaps."""
+
+    def __init__(self, parent, colors, is_dark):
+        super().__init__(parent)
+        self.setWindowTitle("Keyboard shortcuts")
+        self.setModal(True)
+        muted = colors['text_muted']
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(24, 22, 24, 18)
+        layout.setSpacing(18)
+
+        header = QHBoxLayout()
+        header.setSpacing(12)
+        icon = QLabel()
+        icon.setPixmap(svg_pixmap("keyboard", colors['accent'], 26, self.devicePixelRatioF()))
+        header.addWidget(icon)
+        title = QLabel("Keyboard shortcuts")
+        title.setStyleSheet(f"color: {colors['heading']}; font-size: 16px; font-weight: bold;")
+        header.addWidget(title)
+        header.addStretch()
+        layout.addLayout(header)
+
+        columns = QHBoxLayout()
+        columns.setSpacing(36)
+        for groups in COLUMNS:
+            column = QVBoxLayout()
+            column.setSpacing(18)
+            for group in groups:
+                column.addWidget(self._group(group, colors, muted))
+            column.addStretch()
+            columns.addLayout(column)
+        layout.addLayout(columns)
+
+        footer = QHBoxLayout()
+        hint = QLabel(f"Press {SHORTCUTS_SHORTCUT} any time to open this list")
+        hint.setStyleSheet(f"color: {muted}; font-size: 11px;")
+        footer.addWidget(hint)
+        footer.addStretch()
+        close = QPushButton(" Close")
+        close.setIcon(svg_icon("check", colors['accent']))
+        close.setCursor(Qt.CursorShape.PointingHandCursor)
+        close.setStyleSheet(ghost_button_style(
+            colors['accent'], colors['btn_bg'], colors['btn_hover']))
+        close.setDefault(True)
+        close.clicked.connect(self.accept)
+        footer.addWidget(close)
+        layout.addLayout(footer)
+
+        # The window's own Ctrl+/ can't reach a modal dialog, so it closes here
+        QShortcut(QKeySequence(SHORTCUTS_SHORTCUT), self, self.accept)
+        self.setStyleSheet(f"QDialog {{ background-color: {colors['bg_tab_pane']}; }}")
+
+    @staticmethod
+    def _group(name, colors, muted):
+        box = QWidget()
+        grid = QGridLayout(box)
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setHorizontalSpacing(24)
+        grid.setVerticalSpacing(8)
+        heading = QLabel(name.upper())
+        heading.setStyleSheet(f"color: {muted}; font-size: 11px; font-weight: bold;")
+        grid.addWidget(heading, 0, 0, 1, 2)
+        row = 1
+        for group, keys, description, _ in SHORTCUTS:
+            if group != name:
+                continue
+            label = QLabel(description)
+            label.setStyleSheet(f"color: {colors['text_main']}; font-size: 13px;")
+            grid.addWidget(label, row, 0)
+            caps = QHBoxLayout()
+            caps.setSpacing(6)
+            caps.addStretch()
+            for sequence in keys:
+                caps.addLayout(_keycaps(sequence, colors))
+            grid.addLayout(caps, row, 1)
+            row += 1
+        grid.setColumnStretch(0, 1)
+        return box
+
+
+def show_shortcuts(parent, colors, is_dark):
+    ShortcutsDialog(parent, colors, is_dark).exec()
