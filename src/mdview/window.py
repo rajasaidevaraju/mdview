@@ -608,8 +608,8 @@ class MarkdownViewer(QMainWindow):
         name = os.path.basename(path)
         tab.title = display_title(name)
         index = self.tabs.indexOf(tab)
-        self.tabs.setTabText(index, tab.title)
         self.tabs.tabBar().setTabButton(index, QTabBar.ButtonPosition.RightSide, None)
+        self.on_dirty_changed(tab)
         return True
 
     def current_tab(self):
@@ -741,8 +741,15 @@ class MarkdownViewer(QMainWindow):
         self.update_edit_ui()
         return True
 
+    def on_text_edited(self, tab):
+        """Runs on every keystroke, so the tab label and toolbar are only
+        touched when the document flips between clean and dirty."""
+        if tab.is_dirty() != tab.shown_dirty:
+            self.on_dirty_changed(tab)
+
     def on_dirty_changed(self, tab):
         dirty = tab.is_dirty()
+        tab.shown_dirty = dirty
         index = self.tabs.indexOf(tab)
         if index >= 0:
             self.tabs.setTabText(index, tab.title + (" •" if dirty else ""))
@@ -908,7 +915,7 @@ class MarkdownViewer(QMainWindow):
         # the first time the tab is shown (see render_tab)
         tab = DocumentTab(file_path, title, self.is_dark)
         self.style_tab(tab)
-        tab.editor.textChanged.connect(lambda t=tab: self.on_dirty_changed(t))
+        tab.editor.textChanged.connect(lambda t=tab: self.on_text_edited(t))
         return self.tabs.addTab(tab, title)
 
     def style_tab(self, tab):
@@ -956,7 +963,6 @@ class MarkdownViewer(QMainWindow):
                 md_content = f"# Error\n\nCould not read file: `{e}`"
 
         scroll_pos = browser.verticalScrollBar().value() if preserve_scroll else 0
-        self.style_tab(tab)
         browser.setHtml(self.render_markdown(md_content))
         if preserve_scroll:
             browser.verticalScrollBar().setValue(scroll_pos)

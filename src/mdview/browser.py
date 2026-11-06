@@ -5,7 +5,8 @@ import os
 from PyQt6.QtCore import (QEvent, QPropertyAnimation, QRect, QRectF, Qt,
                           QTimer, QUrl)
 from PyQt6.QtGui import (QColor, QDesktopServices, QIcon, QPainter,
-                         QPainterPath, QPen, QTextDocument, QTextTable)
+                         QPainterPath, QPen, QTextCursor, QTextDocument,
+                         QTextTable)
 from PyQt6.QtWidgets import (QApplication, QGraphicsOpacityEffect, QLabel,
                              QTextBrowser, QToolTip)
 
@@ -40,9 +41,12 @@ class MarkdownBrowser(QTextBrowser):
         self.code_hover_color = "#007acc"
         self.table_colors = None
         self._table_rects = None
-        self.document().contentsChanged.connect(self._forget_table_rects)
+        # (key, rects) for the last span measured: the hovered chip is
+        # measured on every mouse move and every paint
+        self._span_cache = None
+        self.document().contentsChanged.connect(self._forget_layout)
         self.document().documentLayout().documentSizeChanged.connect(
-            self._forget_table_rects)
+            self._forget_layout)
         # Copy links are handled here, so nothing may open them as URLs
         self.setOpenLinks(False)
         self.setOpenExternalLinks(False)
@@ -92,6 +96,7 @@ class MarkdownBrowser(QTextBrowser):
     def setHtml(self, html):
         # Positions from the old document mean nothing in the new one
         self._clear_hover()
+        self._span_cache = None
         super().setHtml(html)
 
     def contextMenuEvent(self, event):
@@ -100,6 +105,11 @@ class MarkdownBrowser(QTextBrowser):
             action.setIcon(QIcon())
         menu = ContextMenu(self)
         menu.addActions(standard.actions())
+        menu.addSeparator()
+        copy_all = menu.addAction("Copy All")
+        copy_all.setEnabled(not self.document().isEmpty())
+        copy_all.triggered.connect(
+            lambda: QApplication.clipboard().setText(self.toPlainText()))
         menu.exec(event.globalPos())
         standard.deleteLater()
 
@@ -199,12 +209,13 @@ class MarkdownBrowser(QTextBrowser):
         return QRectF(left - border, top - border,
                       right - left + 2 * border, bottom - top + 2 * border)
 
-    def _forget_table_rects(self, *_):
+    def _forget_layout(self, *_):
         self._table_rects = None
+        self._span_cache = None
 
     def resizeEvent(self, event):
         # A new width reflows every table
-        self._table_rects = None
+        self._forget_layout()
         super().resizeEvent(event)
 
     def table_rects(self):
@@ -248,18 +259,23 @@ class MarkdownBrowser(QTextBrowser):
 
     def _span_rects(self, start, length, padding=0):
         """Where a run of characters is actually drawn, one rect per line."""
-        cursor = self.textCursor()
-        rects = []
-        for position in range(start, start + length + 1):
-            cursor.setPosition(position)
-            rect = QRect(self.cursorRect(cursor))
-            # A wrapped span needs one rect per line, not one box spanning
-            # the gap between them
-            if rects and abs(rects[-1].top() - rect.top()) <= 1:
-                rects[-1] = rects[-1].united(rect)
-            else:
-                rects.append(rect)
-        return [r.adjusted(-padding, -1, padding, 1) for r in rects]
+        # Viewport coordinates, so the scroll position is part of the key
+        key = (start, length, self.horizontalScrollBar().value(),
+               self.verticalScrollBar().value())
+        if self._span_cache is None or self._span_cache[0] != key:
+            cursor = QTextCursor(self.document())
+            rects = []
+            for position in range(start, start + length + 1):
+                cursor.setPosition(position)
+                rect = QRect(self.cursorRect(cursor))
+                # A wrapped span needs one rect per line, not one box spanning
+                # the gap between them
+                if rects and abs(rects[-1].top() - rect.top()) <= 1:
+                    rects[-1] = rects[-1].united(rect)
+                else:
+                    rects.append(rect)
+            self._span_cache = (key, rects)
+        return [r.adjusted(-padding, -1, padding, 1) for r in self._span_cache[1]]
 
     def _hover_rects(self):
         """The hovered span's rectangle per line it occupies."""

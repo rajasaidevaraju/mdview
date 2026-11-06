@@ -34,6 +34,8 @@ class DocumentTab(QWidget):
         # Dirty state is tracked against the last loaded/saved text: the
         # document's own modified flag also trips on highlighting passes
         self._clean_text = self.editor.toPlainText()
+        # The dirty state the tab label currently shows
+        self.shown_dirty = False
 
         self.stack = QStackedLayout(self)
         self.stack.setContentsMargins(0, 0, 0, 0)
@@ -58,6 +60,10 @@ class DocumentTab(QWidget):
         self.stack.setCurrentWidget(self.editor if editing else self.browser)
 
     def set_editor_text(self, text):
+        if text == self._clean_text and not self.is_dirty():
+            # Already showing exactly this: reloading would only re-highlight
+            # the whole document and drop the cursor and undo history
+            return
         # Set the baseline first: setPlainText emits textChanged while it runs,
         # and the dirty check must not see the old baseline. The document's
         # signals must stay live — the widget relies on them to lay text out.
