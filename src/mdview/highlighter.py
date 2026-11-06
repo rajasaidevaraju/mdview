@@ -3,6 +3,8 @@
 from PyQt6.QtCore import QRegularExpression
 from PyQt6.QtGui import QColor, QFont, QSyntaxHighlighter, QTextCharFormat
 
+from .theme import theme_colors
+
 
 class MarkdownHighlighter(QSyntaxHighlighter):
     """Syntax highlighting for raw markdown in the in-app editor."""
@@ -24,14 +26,19 @@ class MarkdownHighlighter(QSyntaxHighlighter):
                 f.setFontItalic(True)
             return f
 
-        heading = is_dark and '#569cd6' or '#0033bb'
-        code = is_dark and '#4ec9b0' or '#476582'
-        link = is_dark and '#dcdcaa' or '#006699'
-        quote = is_dark and '#999999' or '#5d6d7e'
-        marker = is_dark and '#c586c0' or '#a626a4'
+        colors = theme_colors(is_dark)
+        # VS Code Dark+ / Light+ markdown token colours
+        heading = is_dark and '#569cd6' or '#800000'
+        code = is_dark and '#ce9178' or '#a31515'
+        link = is_dark and '#4daafc' or '#005fb8'
+        quote = is_dark and '#6a9955' or '#008000'
+        marker = is_dark and '#6796e6' or '#0451a5'
 
         self.rules = [
-            (QRegularExpression(r"^\s{0,3}#{1,6}\s.*$"), fmt(heading, bold=True)),
+            (QRegularExpression(r"^\s{0,3}#{4,6}\s.*$"), fmt(heading, bold=True)),
+            (QRegularExpression(r"^\s{0,3}###\s.*$"), fmt(colors['h3'], bold=True)),
+            (QRegularExpression(r"^\s{0,3}##\s.*$"), fmt(colors['h2'], bold=True)),
+            (QRegularExpression(r"^\s{0,3}#\s.*$"), fmt(colors['h1'], bold=True)),
             (QRegularExpression(r"^\s*>.*$"), fmt(quote, italic=True)),
             (QRegularExpression(r"^\s*(?:[-*+]|\d+[.)])\s"), fmt(marker, bold=True)),
             (QRegularExpression(r"^\s*(?:-{3,}|\*{3,}|={3,})\s*$"), fmt(marker)),

@@ -407,6 +407,9 @@ def markdown_css(colors, is_dark):
         }}
         h1 {{ font-size: 2.5em; border-bottom: 2px solid {colors['accent']}; padding-bottom: 15px; }}
         h2 {{ font-size: 1.8em; border-bottom: 1px solid {colors['divider']}; padding-bottom: 8px; }}
+        h1 {{ color: {colors['h1']}; }}
+        h2 {{ color: {colors['h2']}; }}
+        h3 {{ color: {colors['h3']}; }}
 
         /* Tables */
         table {{ 
@@ -510,29 +513,29 @@ def markdown_css(colors, is_dark):
     return html_style
 
 
-# Pygments token colours: GitHub's light palette, and One Dark for dark mode.
+# Pygments token colours: VS Code's Light+ and Dark+ themes.
 LIGHT_SYNTAX = {
-    'keyword': '#cf222e', 'string': '#0a3069', 'number': '#0550ae', 'operator': '#1f2328',
-    'function': '#8250df', 'comment': '#6e7781', 'comment_special_bg': 'transparent',
-    'preproc': '#cf222e', 'type': '#953800', 'attribute': '#0550ae', 'builtin': '#0550ae',
-    'class_': '#953800', 'constant': '#0550ae', 'decorator': '#8250df', 'entity': '#116329',
-    'exception': '#953800', 'label': '#cf222e', 'tag': '#116329', 'variable': '#953800',
-    'keyword_op': '#cf222e', 'whitespace': '#d0d7de', 'escape': '#0a3069',
-    'interpolation': '#0550ae', 'regex': '#116329', 'symbol': '#0550ae',
-    'builtin_pseudo': '#0550ae', 'hll': '#fff8c5', 'error': '#cf222e',
-    'deleted_bg': '#cf222e', 'inserted_bg': '#1a7f37', 'heading': '#0550ae',
-    'subheading': '#8250df', 'traceback': '#cf222e', 'prompt': '#6e7781', 'output': '#6e7781',
+    'keyword': '#0000ff', 'string': '#a31515', 'number': '#098658', 'operator': '#000000',
+    'function': '#795e26', 'comment': '#008000', 'comment_special_bg': 'transparent',
+    'preproc': '#af00db', 'type': '#267f99', 'attribute': '#e50000', 'builtin': '#267f99',
+    'class_': '#267f99', 'constant': '#0070c1', 'decorator': '#795e26', 'entity': '#800000',
+    'exception': '#267f99', 'label': '#000000', 'tag': '#800000', 'variable': '#001080',
+    'keyword_op': '#0000ff', 'whitespace': '#cecece', 'escape': '#ee0000',
+    'interpolation': '#0000ff', 'regex': '#811f3f', 'symbol': '#0070c1',
+    'builtin_pseudo': '#0000ff', 'hll': '#fff8c5', 'error': '#cd3131',
+    'deleted_bg': '#cd3131', 'inserted_bg': '#098658', 'heading': '#800000',
+    'subheading': '#800000', 'traceback': '#cd3131', 'prompt': '#616161', 'output': '#616161',
 }
 
 DARK_SYNTAX = {
-    'keyword': '#c678dd', 'string': '#98c379', 'number': '#d19a66', 'operator': '#abb2bf',
-    'function': '#61afef', 'comment': '#7f848e', 'comment_special_bg': 'transparent',
-    'preproc': '#c678dd', 'type': '#e5c07b', 'attribute': '#d19a66', 'builtin': '#56b6c2',
-    'class_': '#e5c07b', 'constant': '#d19a66', 'decorator': '#61afef', 'entity': '#e06c75',
-    'exception': '#e06c75', 'label': '#e06c75', 'tag': '#e06c75', 'variable': '#e06c75',
-    'keyword_op': '#c678dd', 'whitespace': '#3a404b', 'escape': '#56b6c2',
-    'interpolation': '#56b6c2', 'regex': '#56b6c2', 'symbol': '#56b6c2',
-    'builtin_pseudo': '#e5c07b', 'hll': '#2c313a', 'error': '#e06c75',
-    'deleted_bg': '#8b3a42', 'inserted_bg': '#3f6b3a', 'heading': '#61afef',
-    'subheading': '#c678dd', 'traceback': '#e06c75', 'prompt': '#7f848e', 'output': '#7f848e',
+    'keyword': '#569cd6', 'string': '#ce9178', 'number': '#b5cea8', 'operator': '#d4d4d4',
+    'function': '#dcdcaa', 'comment': '#6a9955', 'comment_special_bg': 'transparent',
+    'preproc': '#c586c0', 'type': '#4ec9b0', 'attribute': '#9cdcfe', 'builtin': '#4ec9b0',
+    'class_': '#4ec9b0', 'constant': '#4fc1ff', 'decorator': '#dcdcaa', 'entity': '#569cd6',
+    'exception': '#4ec9b0', 'label': '#c8c8c8', 'tag': '#569cd6', 'variable': '#9cdcfe',
+    'keyword_op': '#569cd6', 'whitespace': '#3c3c3c', 'escape': '#d7ba7d',
+    'interpolation': '#569cd6', 'regex': '#d16969', 'symbol': '#4fc1ff',
+    'builtin_pseudo': '#569cd6', 'hll': '#2a2d2e', 'error': '#f14c4c',
+    'deleted_bg': '#6e2a2a', 'inserted_bg': '#2f5a2f', 'heading': '#569cd6',
+    'subheading': '#569cd6', 'traceback': '#f14c4c', 'prompt': '#9d9d9d', 'output': '#9d9d9d',
 }
