@@ -4,8 +4,8 @@ import html
 import os
 
 from PyQt6.QtCore import Qt
-from PyQt6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QPushButton,
-                             QVBoxLayout)
+from PyQt6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QLineEdit,
+                             QPushButton, QVBoxLayout)
 
 from .fonts import mono_stack
 from .icons import svg_icon, svg_pixmap
@@ -219,6 +219,102 @@ def ask_archive(parent, title, file_path, colors, is_dark,
                                   archive_shortcut, drawer_shortcut)
     dialog.exec()
     return dialog.confirmed
+
+
+class RenameDialog(QDialog):
+    """Asks for a document's new name; the .md extension is implied."""
+
+    def __init__(self, parent, title, colors, is_dark, problem=None):
+        super().__init__(parent)
+        self.setWindowTitle("Rename document")
+        self.setModal(True)
+        self.setMinimumWidth(470)
+        self.name = None
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(24, 22, 24, 18)
+        layout.setSpacing(14)
+
+        message_row = QHBoxLayout()
+        message_row.setSpacing(16)
+        icon = QLabel()
+        icon.setPixmap(svg_pixmap("edit", colors['accent'], 34,
+                                  self.devicePixelRatioF()))
+        icon.setAlignment(Qt.AlignmentFlag.AlignTop)
+        message_row.addWidget(icon)
+
+        text_column = QVBoxLayout()
+        text_column.setSpacing(10)
+        heading = QLabel(f"<b>Rename “{html.escape(title)}”</b>")
+        heading.setTextFormat(Qt.TextFormat.RichText)
+        heading.setStyleSheet(f"color: {colors['text_main']}; font-size: 14px;")
+        text_column.addWidget(heading)
+
+        self.input = QLineEdit(title)
+        self.input.selectAll()
+        self.input.setStyleSheet(
+            f"QLineEdit {{ background: {colors['bg_tab']}; color: {colors['text_main']};"
+            f" border: 1px solid {colors['border']}; border-radius: 4px;"
+            f" padding: 5px 10px; font-size: 14px;"
+            f" selection-background-color: {colors['selection_bg']};"
+            f" selection-color: white; }}"
+            f" QLineEdit:focus {{ border-color: {colors['accent']}; }}")
+        self.input.returnPressed.connect(self.finish)
+        text_column.addWidget(self.input)
+
+        if problem:
+            error = QLabel(html.escape(problem))
+            error.setWordWrap(True)
+            error.setStyleSheet(
+                f"color: {is_dark and '#e06c75' or '#c0392b'}; font-size: 12px;")
+            text_column.addWidget(error)
+        message_row.addLayout(text_column, 1)
+        layout.addLayout(message_row)
+
+        buttons = QHBoxLayout()
+        buttons.setSpacing(8)
+        hint = QLabel("The file keeps its .md extension")
+        hint.setStyleSheet(
+            f"color: {is_dark and '#9a9a9a' or '#6c757d'}; font-size: 11px;")
+        buttons.addWidget(hint)
+        buttons.addStretch()
+
+        muted = is_dark and '#b0b0b0' or '#5d6d7e'
+        cancel = QPushButton(" Cancel")
+        cancel.setIcon(svg_icon("cancel", muted))
+        cancel.setCursor(Qt.CursorShape.PointingHandCursor)
+        cancel.setStyleSheet(ghost_button_style(
+            muted, colors['btn_bg'], colors['btn_hover']))
+        cancel.setAutoDefault(False)
+        cancel.clicked.connect(self.reject)
+        buttons.addWidget(cancel)
+
+        confirm = QPushButton(" Rename")
+        confirm.setIcon(svg_icon("check", colors['accent']))
+        confirm.setCursor(Qt.CursorShape.PointingHandCursor)
+        confirm.setStyleSheet(ghost_button_style(
+            colors['accent'], colors['btn_bg'], colors['btn_hover']))
+        confirm.setAutoDefault(False)
+        confirm.clicked.connect(self.finish)
+        buttons.addWidget(confirm)
+        layout.addLayout(buttons)
+
+        self.setStyleSheet(f"QDialog {{ background-color: {colors['bg_tab_pane']}; }}")
+        self.input.setFocus()
+
+    def finish(self):
+        self.name = self.input.text()
+        self.accept()
+
+
+def ask_rename(parent, title, colors, is_dark, problem=None, suggested=None):
+    """Returns the typed name, or None if cancelled."""
+    dialog = RenameDialog(parent, title, colors, is_dark, problem)
+    if suggested is not None:
+        dialog.input.setText(suggested)
+        dialog.input.selectAll()
+    dialog.exec()
+    return dialog.name
 
 
 class ConvertToUtf8Dialog(QDialog):

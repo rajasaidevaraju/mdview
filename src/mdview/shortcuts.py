@@ -15,6 +15,7 @@ from .styles import ghost_button_style
 
 ARCHIVE_SHORTCUT = "Ctrl+Shift+A"
 DRAWER_SHORTCUT = "Ctrl+Shift+B"
+RENAME_SHORTCUT = "Ctrl+R"
 SHORTCUTS_SHORTCUT = "Ctrl+/"
 
 # (group, keys, what it does, window action)
@@ -26,6 +27,7 @@ SHORTCUTS = [
     ("Documents", ("Ctrl+N",), "New document", "new_document"),
     ("Documents", ("Ctrl+E",), "Edit, or back to the rendered view", "toggle_edit_mode"),
     ("Documents", ("Ctrl+S",), "Save (while editing)", "save_current_file"),
+    ("Documents", (RENAME_SHORTCUT,), "Rename this document", "rename_current"),
     ("Documents", ("Ctrl+W",), "Close an unsaved document", "close_current_tab"),
 
     ("Editing", ("Tab",), "Indent the selected lines", None),

@@ -17,7 +17,8 @@ from .archive import ArchiveStore
 from .archive_panel import ArchiveDrawer, ArchiveStrip
 from .context_menu import ContextMenu
 from .dialogs import (CANCEL, ERROR, INFO, SAVE, ask_archive,
-                      ask_convert_to_utf8, ask_save_changes, show_message)
+                      ask_convert_to_utf8, ask_rename, ask_save_changes,
+                      show_message)
 from .document_tab import DocumentTab
 from .icons import svg_icon
 from .paths import PROJECT_ROOT
@@ -25,8 +26,8 @@ from .render import shade_table_rows, style_copy_links
 from .scroll_sync import (editor_anchor, scroll_editor_to_line,
                           scroll_view_to_line, view_top_line)
 from .search import SearchBar
-from .shortcuts import (ARCHIVE_SHORTCUT, DRAWER_SHORTCUT, SHORTCUTS_SHORTCUT,
-                        register_shortcuts, show_shortcuts)
+from .shortcuts import (ARCHIVE_SHORTCUT, DRAWER_SHORTCUT, RENAME_SHORTCUT,
+                        SHORTCUTS_SHORTCUT, register_shortcuts, show_shortcuts)
 from .styles import (app_stylesheet, code_text_color, ghost_button_style,
                      markdown_css, table_border_color, tooltip_stylesheet)
 from .terminal import open_terminal
@@ -839,6 +840,13 @@ class MarkdownViewer(QMainWindow):
         menu = ContextMenu(self)
         menu.setToolTipsVisible(True)
         is_document = isinstance(tab, DocumentTab)
+        rename = menu.addAction(
+            f"Rename “{tab.title}”\t{RENAME_SHORTCUT}" if is_document
+            else f"Rename\t{RENAME_SHORTCUT}")
+        if is_document:
+            rename.triggered.connect(lambda _, t=tab: self.rename_tab(t))
+        else:
+            rename.setEnabled(False)
         archive = menu.addAction(
             f"Archive “{tab.title}”\t{ARCHIVE_SHORTCUT}" if is_document
             else f"Archive\t{ARCHIVE_SHORTCUT}")
@@ -855,6 +863,88 @@ class MarkdownViewer(QMainWindow):
              else "Show archived documents") + f"\t{DRAWER_SHORTCUT}")
         browse.triggered.connect(self.toggle_archive)
         menu.exec(self.tabs.tabBar().mapToGlobal(position))
+
+    # --- Rename ---
+
+    def rename_current(self):
+        tab = self.current_tab()
+        if tab is not None:
+            self.rename_tab(tab)
+
+    def rename_tab(self, tab):
+        """Rename a document's file in the docs folder.
+
+        Unsaved edits stay in the editor: only the file's name changes. A
+        never-saved document just gets a new tab label, which Save then
+        suggests as its file name.
+        """
+        problem = None
+        typed = None
+        while True:
+            typed = ask_rename(self, tab.title, self.colors, self.is_dark,
+                               problem, typed)
+            if typed is None:
+                return
+            title = typed.strip()
+            # The tab bar lists *.md, so that is the extension it keeps
+            if title.lower().endswith(".md"):
+                title = title[:-3].rstrip()
+            name = title + ".md"
+            if title == tab.title:
+                return
+            if not title:
+                problem = "Give the document a name."
+            elif "/" in title or "\\" in title or title in (".", ".."):
+                problem = "A name can't contain slashes."
+            elif tab.file_path is None:
+                if any(t.title == title for t in self.document_tabs() if t is not tab):
+                    problem = f"Another tab is already called “{title}”."
+                else:
+                    break
+            else:
+                new_path = os.path.join(self.docs_path, name)
+                if os.path.exists(new_path) and not self.same_file(new_path, tab.file_path):
+                    archived = (" (it is archived)"
+                                if self.archive_store.is_archived(name) else "")
+                    problem = (f"“{name}” already exists in the docs folder"
+                               f"{archived}. Pick another name.")
+                else:
+                    break
+
+        if tab.file_path is None:
+            tab.title = title
+            self.on_dirty_changed(tab)
+            return
+
+        old_path = tab.file_path
+        try:
+            os.rename(old_path, new_path)
+        except OSError as e:
+            self.message("Could not rename the file", str(e), ERROR)
+            return
+
+        tab.file_path = new_path
+        tab.browser.file_path = new_path
+        tab.title = title
+        if old_path in self._encoding_prompted:
+            self._encoding_prompted[new_path] = self._encoding_prompted.pop(old_path)
+        # A stale entry left by a file deleted outside the app would hide it
+        if self.archive_store.is_archived(name):
+            self.archive_store.unarchive(name)
+        self.on_dirty_changed(tab)
+        # Keep its place in the tab bar, and reopen on it if it was in front
+        self.save_tab_order()
+        if tab is self.current_tab():
+            self.save_last_tab(self.tabs.indexOf(tab))
+        # Re-arm the watcher on the new path
+        self.load_docs()
+
+    @staticmethod
+    def same_file(a, b):
+        try:
+            return os.path.samefile(a, b)
+        except OSError:
+            return False
 
     def archive_current(self, confirm=False):
         """Archive the document in front.
