@@ -31,11 +31,13 @@ pip install -r requirements.txt
 ```
 
 ### 2. Ubuntu Desktop Integration
-To create a launcher icon in your Ubuntu app menu, run the following command (using your absolute path):
+To add MdView to your app menu, run this from the project folder (after step 1):
 
 ```bash
-cp "/home/rajasai/niruthi v1/mdview/MdView.desktop" ~/.local/share/applications/
+./install-desktop.sh
 ```
+
+It writes `~/.local/share/applications/MdView.desktop` from the `MdView.desktop.in` template, filled in with wherever you cloned the project. Run it again if you move the folder.
 
 ## 🛠️ Usage
 Run the application from the root directory:
@@ -46,35 +48,3 @@ Or use the provided script:
 ```bash
 ./run.sh
 ```
-
-## 📂 Project Structure
-- `src/main.py`: Launcher — adds `src/` to the path and calls into the package.
-- `src/mdview/app.py`: Entry point; finds the remembered docs folder and opens the window.
-- `src/mdview/welcome.py`: The first-run page that asks for the docs folder.
-- `src/mdview/window.py`: The main window — tabs, theming, file watching, edit mode.
-- `src/mdview/document_tab.py`: One document: rendered view + raw editor, stacked.
-- `src/mdview/browser.py`: Rendered-markdown view with click-to-copy inline code.
-- `src/mdview/editor.py`: The raw editor — indentation and wrap-the-selection typing.
-- `src/mdview/highlighter.py`: Markdown syntax highlighting for the editor.
-- `src/mdview/fonts.py`: Registers the bundled typefaces and hands out the font stacks.
-- `src/mdview/fonts/`: Inter and JetBrains Mono (both SIL Open Font License; the licences sit beside them).
-- `src/mdview/terminal.py`: Opens a system terminal at the project root.
-- `src/mdview/render.py`: HTML post-processing (alternating table row shading).
-- `src/mdview/dialogs.py`: Themed dialogs (unsaved changes, archiving, converting to UTF-8).
-- `src/mdview/textfiles.py`: UTF-8 reading, encoding detection and conversion, safe (atomic) writes.
-- `src/mdview/scroll_sync.py`: Keeps the same passage in view when switching between the viewer and the editor.
-- `src/mdview/shortcuts.py`: Every keyboard shortcut in one list — the window binds them from it — and the panel that shows them.
-- `src/mdview/theme_picker.py`: The toolbar's theme dropdown.
-- `src/mdview/paths.py`: The project root and the `media/` folder.
-- `src/mdview/archive.py`: The archive list, read from and written to `.mdview-archive.json` in the docs folder.
-- `src/mdview/archive_panel.py`: The archive's bottom strip and its drawer (list + rendered preview).
-- `src/mdview/icons.py`: SVG icons rendered through Qt's SVG module.
-- `src/mdview/search.py`: The find-in-document bar (works in both views).
-- `src/mdview/watcher.py`: Debounced file-system watching of the docs folder.
-- `src/mdview/theme.py`: Dark-mode detection and the colour palettes.
-- `src/mdview/styles.py`: Qt style sheets and the CSS for rendered markdown.
-- `src/mdview/context_menu.py`: Context menu that marks disabled entries.
-- Your markdown files live in a folder of your choosing: on first launch the app shows a welcome page with a **Choose folder…** button, and remembers the folder you pick. The toolbar's **Folder** button switches to another one; a folder passed on the command line is used for that run only.
-- `media/`: Images your documents refer to by a relative path.
-- `logo.svg`: Premium application icon.
-- `MdView.desktop`: Ubuntu desktop entry configuration.

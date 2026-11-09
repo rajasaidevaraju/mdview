@@ -1,11 +1,12 @@
 [Desktop Entry]
 Name=MdView
 Comment=Modern Markdown Viewer
-Exec="/home/rajasai/niruthi v1/mdview/venv/bin/python3" "/home/rajasai/niruthi v1/mdview/src/main.py"
-Icon=/home/rajasai/niruthi v1/mdview/logo.svg
-Path=/home/rajasai/niruthi v1/mdview
+Exec="@APP_DIR_EXEC@/venv/bin/python3" "@APP_DIR_EXEC@/src/main.py" %F
+Icon=@APP_DIR@/logo.svg
+Path=@APP_DIR@
 Type=Application
 Terminal=false
 StartupWMClass=mdview
 Categories=Development;TextEditor;Utility;
 Keywords=Markdown;Viewer;Docs;
+MimeType=text/markdown;
