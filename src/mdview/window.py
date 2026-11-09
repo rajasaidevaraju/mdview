@@ -10,7 +10,8 @@ from PyQt6.QtGui import QIcon
 from PyQt6.QtWidgets import (QApplication, QFileDialog,
                              QLabel,
                              QMainWindow, QPushButton, QSizePolicy,
-                             QSplitter, QTabBar, QTabWidget, QToolBar,
+                             QSplitter, QStackedWidget, QTabBar, QTabWidget,
+                             QToolBar,
                              QToolButton, QVBoxLayout, QWidget)
 
 from .archive import ArchiveStore
@@ -35,6 +36,7 @@ from .textfiles import NotUtf8Error, convert_to_utf8, read_text
 from .theme import effective_dark_mode, theme_colors
 from .theme_picker import ThemePicker
 from .watcher import DocsWatcher
+from .welcome import WelcomePage
 
 
 
@@ -45,11 +47,13 @@ def display_title(filename):
 
 
 class MarkdownViewer(QMainWindow):
-    def __init__(self, docs_path):
+    def __init__(self, docs_path=None, missing=None):
+        """Open `docs_path`, or with None, a welcome page that asks for a
+        folder. `missing` is a remembered folder that has since gone."""
         super().__init__()
         self.docs_path = docs_path
-        # The terminal opens at the project itself, not inside docs/
-        self.project_path = os.path.dirname(docs_path) or docs_path
+        # The terminal opens in the docs folder
+        self.project_path = docs_path
         self.archive_store = ArchiveStore(docs_path)
 
         # Shared markdown converter, reset between files
@@ -80,9 +84,14 @@ class MarkdownViewer(QMainWindow):
         self.setWindowIcon(QIcon(self.icon_path))
         self.resize(1100, 800)
 
-        # Main Layout
+        # Main Layout: the documents, or the welcome page until a folder is chosen
+        self.pages = QStackedWidget()
+        self.setCentralWidget(self.pages)
         central_widget = QWidget()
-        self.setCentralWidget(central_widget)
+        self.pages.addWidget(central_widget)
+        self.welcome = WelcomePage(missing)
+        self.welcome.choose.connect(self.choose_folder)
+        self.pages.addWidget(self.welcome)
         self.layout = QVBoxLayout(central_widget)
         self.layout.setContentsMargins(0, 0, 0, 0)
         self.layout.setSpacing(0)
@@ -134,6 +143,11 @@ class MarkdownViewer(QMainWindow):
         self.terminal_btn.clicked.connect(self.open_project_terminal)
         self.toolbar.addWidget(self.terminal_btn)
 
+        self.folder_btn = QPushButton(" Folder")
+        self.folder_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.folder_btn.clicked.connect(self.choose_folder)
+        self.toolbar.addWidget(self.folder_btn)
+
         # Search Bar (Ctrl+F)
         self.search_bar = SearchBar(self.current_view)
         self.layout.addWidget(self.search_bar)
@@ -172,7 +186,7 @@ class MarkdownViewer(QMainWindow):
         self.watcher.changed.connect(self.handle_fs_change)
 
         # Shortcuts
-        register_shortcuts(self)
+        self.document_shortcuts = register_shortcuts(self)
         
         # Theme Selector pinned to the right edge of the toolbar
         spacer2 = QWidget()
@@ -197,6 +211,64 @@ class MarkdownViewer(QMainWindow):
         self.style_toolbar_buttons()
         self.apply_qss()
         self.apply_archive_colors()
+        self.welcome.apply_colors(self.colors, self.is_dark)
+        self.show_folder_state()
+        if self.docs_path:
+            self.load_docs()
+
+    # --- Docs folder ---
+
+    def show_folder_state(self):
+        """The welcome page with document actions off, or the documents."""
+        has_folder = bool(self.docs_path)
+        self.pages.setCurrentIndex(0 if has_folder else 1)
+        for widget in (self.refresh_btn, self.new_btn, self.edit_btn,
+                       self.archive_btn, self.terminal_btn):
+            widget.setEnabled(has_folder)
+        for shortcut in self.document_shortcuts:
+            shortcut.setEnabled(has_folder)
+        self.folder_btn.setToolTip(
+            f"Docs folder: {self.docs_path}\nClick to open another folder"
+            if has_folder else "Choose the folder with your markdown documents")
+        self.terminal_btn.setToolTip(f"Open a terminal in {self.project_path}"
+                                     if has_folder else "")
+
+    def choose_folder(self):
+        """Ask for a docs folder, remember it, and open it."""
+        start = self.docs_path or self.settings.value("docs_path") \
+            or os.path.expanduser("~/Documents")
+        while start and not os.path.isdir(start):
+            start = os.path.dirname(start)
+        with self.watcher.held():
+            chosen = QFileDialog.getExistingDirectory(
+                self, "Choose the folder with your markdown documents", start)
+        if not chosen:
+            return
+        chosen = os.path.abspath(chosen)
+        self.settings.setValue("docs_path", chosen)
+        if chosen != self.docs_path:
+            self.open_folder(chosen)
+
+    def open_folder(self, path):
+        """Swap the tab bar over to another docs folder."""
+        # Every tab is about to go, so settle their edits first
+        if not self.confirm_discarding_edits():
+            return
+        self.tabs.blockSignals(True)
+        try:
+            while self.tabs.count():
+                widget = self.tabs.widget(0)
+                self.tabs.removeTab(0)
+                widget.deleteLater()
+        finally:
+            self.tabs.blockSignals(False)
+        self.docs_path = path
+        self.project_path = path
+        self._encoding_prompted = {}
+        self.archive_store.set_folder(path)
+        if self.archive_drawer.isVisible():
+            self.hide_archive()
+        self.show_folder_state()
         self.load_docs()
 
     def show_shortcuts(self):
@@ -223,6 +295,7 @@ class MarkdownViewer(QMainWindow):
             self.save_btn: ("save", self.is_dark and '#4ec98a' or '#1a7f37'),
             self.archive_btn: ("archive", self.colors['accent']),
             self.terminal_btn: ("terminal", self.is_dark and '#9aa5b1' or '#4a5568'),
+            self.folder_btn: ("folder", self.is_dark and '#9aa5b1' or '#4a5568'),
             self.shortcuts_btn: ("keyboard", self.colors['text_muted']),
         }
 
@@ -258,6 +331,7 @@ class MarkdownViewer(QMainWindow):
         # Invalidate cached CSS and mark tabs for lazy re-render
         self._html_style = None
         self.apply_archive_colors()
+        self.welcome.apply_colors(self.colors, self.is_dark)
         for i in range(self.tabs.count()):
             widget = self.tabs.widget(i)
             if isinstance(widget, DocumentTab):

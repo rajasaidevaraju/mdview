@@ -54,8 +54,17 @@ SHORTCUTS = [
 COLUMNS = (("Documents", "Editing", "App"), ("Find", "Archive"))
 
 
+# Shortcuts that work before a docs folder has been chosen
+NO_FOLDER_ACTIONS = ("show_shortcuts", "close")
+
+
 def register_shortcuts(window):
-    """Bind every shortcut that has a window action."""
+    """Bind every shortcut that has a window action.
+
+    Returns the shortcuts that act on documents, so the window can switch
+    them off while no docs folder is open.
+    """
+    document_shortcuts = []
     for _, keys, _, action in SHORTCUTS:
         if action is None:
             continue
@@ -63,10 +72,14 @@ def register_shortcuts(window):
         for part in action.split("."):
             target = getattr(target, part)
         for key in keys:
-            QShortcut(QKeySequence(key), window, target)
+            shortcut = QShortcut(QKeySequence(key), window, target)
+            if action not in NO_FOLDER_ACTIONS:
+                document_shortcuts.append(shortcut)
     for number in range(1, 10):
-        QShortcut(QKeySequence(f"Ctrl+{number}"), window,
-                  lambda n=number: window.select_tab(n))
+        document_shortcuts.append(QShortcut(
+            QKeySequence(f"Ctrl+{number}"), window,
+            lambda n=number: window.select_tab(n)))
+    return document_shortcuts
 
 
 def _keycaps(sequence, colors):

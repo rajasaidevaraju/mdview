@@ -20,12 +20,18 @@ class ArchiveStore:
     """Reads and writes the archive file for one docs folder."""
 
     def __init__(self, docs_path):
+        self.set_folder(docs_path)
+
+    def set_folder(self, docs_path):
+        """Switch to another docs folder (None: no folder chosen yet)."""
         self.docs_path = docs_path
         self._entries = []
         self.load()
 
     @property
     def path(self):
+        if not self.docs_path:
+            return None
         return os.path.join(self.docs_path, ARCHIVE_FILENAME)
 
     # --- Reading ---
@@ -33,6 +39,8 @@ class ArchiveStore:
     def load(self):
         """Re-read the file. A missing or unreadable file means "nothing archived"."""
         self._entries = []
+        if self.path is None:
+            return
         try:
             with open(self.path, "r", encoding="utf-8") as f:
                 data = json.load(f)
@@ -94,6 +102,8 @@ class ArchiveStore:
         app would stay in the archive for ever and silently re-hide a document
         that later reappeared under the same name.
         """
+        if not self.docs_path:
+            return False
         try:
             present = {f for f in os.listdir(self.docs_path) if f.endswith(".md")}
         except OSError:
@@ -110,6 +120,8 @@ class ArchiveStore:
         Memory never runs ahead of the file: a failed write leaves the archive
         exactly as it was, instead of a list that reverts on the next launch.
         """
+        if self.path is None:
+            return False
         payload = {"version": VERSION, "archived": entries}
         try:
             os.makedirs(self.docs_path, exist_ok=True)

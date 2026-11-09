@@ -1,8 +1,9 @@
-"""Application entry point: parses the docs path and opens the window."""
+"""Application entry point: finds the docs folder and opens the window."""
 
 import os
 import sys
 
+from PyQt6.QtCore import QSettings
 from PyQt6.QtGui import QFont
 from PyQt6.QtWidgets import QApplication
 
@@ -15,6 +16,20 @@ try:
 except ImportError:
     pass
 
+DOCS_PATH_KEY = "docs_path"
+
+
+def saved_docs_folder(settings):
+    """The folder picked earlier, and whether it has gone missing since.
+
+    Returns (path, missing): a usable path, or None with the remembered path
+    in `missing` (None too on first launch) so the welcome page can say so.
+    """
+    saved = settings.value(DOCS_PATH_KEY)
+    if saved and os.path.isdir(saved):
+        return saved, None
+    return None, saved or None
+
 
 def main():
     app = QApplication(sys.argv)
@@ -26,12 +41,18 @@ def main():
     load_fonts()
     app.setFont(QFont(ui_family(), UI_POINT_SIZE))
 
-    # Use the first argument if provided, else default to 'docs' in the CWD
-    docs_path = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.getcwd(), "docs")
-    docs_path = os.path.abspath(docs_path)
-    print(f"Loading docs from: {docs_path}")
+    # A folder given on the command line is used for this run only;
+    # otherwise the one picked earlier, or none yet: the window then shows a
+    # welcome page that asks for one
+    missing = None
+    if len(sys.argv) > 1:
+        docs_path = os.path.abspath(sys.argv[1])
+    else:
+        docs_path, missing = saved_docs_folder(QSettings("Niruthi", "MdView"))
+    if docs_path:
+        print(f"Loading docs from: {docs_path}")
 
-    viewer = MarkdownViewer(docs_path)
+    viewer = MarkdownViewer(docs_path, missing)
     viewer.show()
 
     sys.exit(app.exec())
