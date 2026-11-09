@@ -216,17 +216,26 @@ def app_stylesheet(colors, is_dark):
         }}
 
         /* Context Menu & Selection */
+        /* Drawn like the theme dropdown: a rounded panel of rounded rows */
         QMenu {{
             background-color: {colors['bg_tab_pane']};
             border: 1px solid {colors['border']};
+            border-radius: 8px;
             color: {colors['text_main']};
+            padding: 4px;
+            font-size: 13px;
         }}
         QMenu::item {{
-            padding: 5px 25px 5px 10px;
+            padding: 6px 18px 6px 10px;
+            border-radius: 5px;
+            min-height: 18px;
+        }}
+        QMenu::icon {{
+            padding-left: 10px;
         }}
         QMenu::item:selected {{
-            background-color: {colors['selection_bg']};
-            color: white;
+            background-color: {colors['btn_hover']};
+            color: {colors['text_main']};
         }}
         QMenu::item:disabled {{
             color: {colors['text_disabled']};
@@ -239,7 +248,7 @@ def app_stylesheet(colors, is_dark):
         QMenu::separator {{
             height: 1px;
             background: {colors['border']};
-            margin: 4px 8px;
+            margin: 4px 6px;
         }}
         QTextBrowser {{
             selection-background-color: {colors['selection_bg']};

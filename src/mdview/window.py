@@ -613,6 +613,11 @@ class MarkdownViewer(QMainWindow):
         self.on_dirty_changed(tab)
         return True
 
+    def select_tab(self, number):
+        """Bring the `number`th tab (counting from 1) to the front, if there is one."""
+        if 1 <= number <= self.tabs.count():
+            self.tabs.setCurrentIndex(number - 1)
+
     def current_tab(self):
         tab = self.tabs.currentWidget()
         return tab if isinstance(tab, DocumentTab) else None
@@ -843,6 +848,8 @@ class MarkdownViewer(QMainWindow):
         rename = menu.addAction(
             f"Rename “{tab.title}”\t{RENAME_SHORTCUT}" if is_document
             else f"Rename\t{RENAME_SHORTCUT}")
+        muted = self.is_dark and '#9aa5b1' or '#5d6d7e'
+        rename.setIcon(svg_icon("edit", muted, 15))
         if is_document:
             rename.triggered.connect(lambda _, t=tab: self.rename_tab(t))
         else:
@@ -850,6 +857,7 @@ class MarkdownViewer(QMainWindow):
         archive = menu.addAction(
             f"Archive “{tab.title}”\t{ARCHIVE_SHORTCUT}" if is_document
             else f"Archive\t{ARCHIVE_SHORTCUT}")
+        archive.setIcon(svg_icon("archive", muted, 15))
         # A never-saved document has no file to archive, and a dialog would be
         # the wrong place to learn that, so the entry stays visibly disabled
         if is_document and tab.file_path is not None:
@@ -861,6 +869,7 @@ class MarkdownViewer(QMainWindow):
         browse = menu.addAction(
             ("Hide archived documents" if self.archive_drawer.isVisible()
              else "Show archived documents") + f"\t{DRAWER_SHORTCUT}")
+        browse.setIcon(svg_icon("unarchive", muted, 15))
         browse.triggered.connect(self.toggle_archive)
         menu.exec(self.tabs.tabBar().mapToGlobal(position))
 

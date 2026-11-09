@@ -11,6 +11,14 @@ class ContextMenu(QMenu):
     tracked by hand to give disabled items a visible affordance.
     """
 
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        # The menu is a window of its own; without this its square frame and
+        # shadow show around the rounded panel the style sheet draws
+        self.setWindowFlags(self.windowFlags() | Qt.WindowType.FramelessWindowHint
+                            | Qt.WindowType.NoDropShadowWindowHint)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+
     def mouseMoveEvent(self, event):
         super().mouseMoveEvent(event)
         action = self.actionAt(event.position().toPoint())

@@ -16,6 +16,7 @@ from .styles import ghost_button_style
 ARCHIVE_SHORTCUT = "Ctrl+Shift+A"
 DRAWER_SHORTCUT = "Ctrl+Shift+B"
 RENAME_SHORTCUT = "Ctrl+R"
+TAB_NUMBER_KEYS = "Ctrl+1–9"
 SHORTCUTS_SHORTCUT = "Ctrl+/"
 
 # (group, keys, what it does, window action)
@@ -28,6 +29,7 @@ SHORTCUTS = [
     ("Documents", ("Ctrl+E",), "Edit, or back to the rendered view", "toggle_edit_mode"),
     ("Documents", ("Ctrl+S",), "Save (while editing)", "save_current_file"),
     ("Documents", (RENAME_SHORTCUT,), "Rename this document", "rename_current"),
+    ("Documents", (TAB_NUMBER_KEYS,), "Go to tab 1 to 9", None),
     ("Documents", ("Ctrl+W",), "Close an unsaved document", "close_current_tab"),
 
     ("Editing", ("Tab",), "Indent the selected lines", None),
@@ -62,6 +64,9 @@ def register_shortcuts(window):
             target = getattr(target, part)
         for key in keys:
             QShortcut(QKeySequence(key), window, target)
+    for number in range(1, 10):
+        QShortcut(QKeySequence(f"Ctrl+{number}"), window,
+                  lambda n=number: window.select_tab(n))
 
 
 def _keycaps(sequence, colors):
