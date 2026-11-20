@@ -14,6 +14,7 @@ A premium, theme-aware Markdown viewer built with Python and PyQt6. Designed for
 - **Bundled Typography**: Inter for the interface and body text, JetBrains Mono for code, shipped with the app and registered at startup — no system install, and code never silently falls back to a proportional face.
 - **New Documents**: Ctrl+N opens an empty tab; saving it writes the file into the docs folder — documents can only be saved there, under a name not already taken. Dismiss one with its ✕ or Ctrl+W — if it has unsaved text you are asked to save, discard, or keep editing.
 
+- **Copy File Path**: Right-click a document's tab and choose *Copy file path* to put its full path on the clipboard.
 - **Keyboard Shortcuts**: Press **Ctrl+/** (or the keyboard button beside the theme picker) for a panel listing every shortcut. **Ctrl+Q** quits, asking about unsaved edits first.
 - **Images**: Images referenced by a relative path are loaded from `media/` at the project root — `![](diagram.png)`, or `![](../media/diagram.png)` as written from `docs/`, which other previewers understand too. Relative paths that lead anywhere else are not loaded.
 - **UTF-8 Only**: Documents must be UTF-8. Opening one in another encoding explains why it can't be shown and, when the encoding can be recognised (Windows-1252, Latin-1, UTF-16/32 with a byte-order mark), offers to convert the file in place, with a preview to check first.

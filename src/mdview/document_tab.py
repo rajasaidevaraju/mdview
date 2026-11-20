@@ -1,55 +1,127 @@
 """One open document: its rendered view and its raw-markdown editor."""
 
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtGui import QTextCursor
 from PyQt6.QtWidgets import QStackedLayout, QWidget
 
 from .browser import MarkdownBrowser
 from .editor import MarkdownEditor
 from .highlighter import MarkdownHighlighter
+from .styles import table_border_color
+from .theme import theme_colors
 
 
 class DocumentTab(QWidget):
-    """A single document: rendered view and raw editor stacked on each other."""
+    """A lightweight tab until its browser or editor is needed."""
 
-    def __init__(self, file_path, title, is_dark=True):
+    dirty_changed = pyqtSignal()
+
+    def __init__(self, file_path, title, is_dark=True, *, colors=None, settings=None):
         super().__init__()
+        self.settings = settings
         self.file_path = file_path
         self.title = title
         self.rendered = False
         self.mtime = None
+        self.saved_version = None
         self.editing = False
-        # Why the file could not be read on the last render, if it couldn't
         self.read_error = None
-        # The markdown the view was last rendered from, for scroll syncing
         self.rendered_source = None
-
-        self.browser = MarkdownBrowser(file_path)
-        self.browser.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-        self.browser.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-        self.browser.verticalScrollBar().setCursor(Qt.CursorShape.PointingHandCursor)
-        self.browser.horizontalScrollBar().setCursor(Qt.CursorShape.PointingHandCursor)
-
-        self.editor = MarkdownEditor()
-        self.highlighter = MarkdownHighlighter(self.editor.document(), is_dark)
-        # Dirty state is tracked against the last loaded/saved text: the
-        # document's own modified flag also trips on highlighting passes
-        self._clean_text = self.editor.toPlainText()
-        # The dirty state the tab label currently shows
-        self.shown_dirty = False
-
+        self.browser = None
+        self.editor = None
+        self.highlighter = None
+        self.colors = colors if colors is not None else theme_colors(is_dark)
+        self.is_dark = is_dark
         self.stack = QStackedLayout(self)
         self.stack.setContentsMargins(0, 0, 0, 0)
-        self.stack.addWidget(self.browser)
-        self.stack.addWidget(self.editor)
+        self._dirty = False
+        self._loading = False
+        self._clean_text = ""
+        self._clean_units = b""
+        self._clean_prefix = self._clean_suffix = 0
+
+    def ensure_browser(self):
+        if self.browser is None:
+            self.browser = MarkdownBrowser(self.file_path, settings=self.settings)
+            self.browser.verticalScrollBar().setCursor(Qt.CursorShape.PointingHandCursor)
+            self.browser.horizontalScrollBar().setCursor(Qt.CursorShape.PointingHandCursor)
+            self.stack.addWidget(self.browser)
+            self._style_browser()
+        return self.browser
+
+    def ensure_editor(self):
+        if self.editor is None:
+            self.editor = MarkdownEditor()
+            self.stack.addWidget(self.editor)
+            self._style_editor()
+            document = self.editor.document()
+            self.highlighter = MarkdownHighlighter(document, self.is_dark)
+            document.contentsChange.connect(self._content_changed)
+        return self.editor
+
+    def apply_theme(self, colors, is_dark):
+        self.colors = colors
+        self.is_dark = is_dark
+        if self.browser is not None:
+            self._style_browser()
+        if self.editor is not None:
+            self._style_editor()
+            self.highlighter.set_theme(is_dark)
+
+    def _style_browser(self):
+        self.browser.apply_hover_colors(self.colors['accent'])
+        self.browser.apply_table_colors(self.colors['html_bg'], table_border_color(self.is_dark))
+        self.browser.setStyleSheet(
+            f"QTextBrowser {{ background-color: {self.colors['html_bg']}; border: none; }}")
+
+    def _style_editor(self):
+        self.editor.setStyleSheet(f"""
+            QPlainTextEdit {{
+                background-color: {self.colors['html_bg']};
+                color: {self.colors['html_text']};
+                border: none;
+                selection-background-color: {self.colors['selection_bg']};
+                selection-color: white;
+            }}
+        """)
+
+    def _content_changed(self, position, _removed, added):
+        if self._loading:
+            return
+        document = self.editor.document()
+        length = document.characterCount() - 1
+        # Qt offsets count UTF-16 units. Only the range between the known
+        # unchanged prefix and suffix can differ from the saved snapshot.
+        self._clean_prefix = min(self._clean_prefix, position, length)
+        self._clean_suffix = min(self._clean_suffix, max(0, length - position - added))
+        dirty = length * 2 != len(self._clean_units)
+        if not dirty:
+            start = self._clean_prefix
+            end = max(start, length - self._clean_suffix)
+            cursor = QTextCursor(document)
+            cursor.setPosition(start)
+            cursor.setPosition(end, QTextCursor.MoveMode.KeepAnchor)
+            text = cursor.selectedText().translate(_PLAIN_TEXT)
+            saved = self._clean_units[2 * start:2 * end]
+            dirty = text.encode("utf-16-le", "surrogatepass") != saved
+        if not dirty:
+            self._clean_prefix = self._clean_suffix = length
+        if dirty != self._dirty:
+            self._dirty = dirty
+            self.dirty_changed.emit()
 
     def is_dirty(self):
-        return self.editor.toPlainText() != self._clean_text
+        return self._dirty
 
-    def mark_clean(self):
-        self._clean_text = self.editor.toPlainText()
+    def mark_clean(self, text):
+        self._clean_text = text
+        self._clean_units = text.encode('utf-16-le', 'surrogatepass')
+        self._clean_prefix = self._clean_suffix = len(self._clean_units) // 2
+        if self._dirty:
+            self._dirty = False
+            self.dirty_changed.emit()
 
     def revert(self):
-        """Throw the edits away: back to the last loaded or saved text."""
         self.set_editor_text(self._clean_text)
 
     def current_view(self):
@@ -57,16 +129,19 @@ class DocumentTab(QWidget):
 
     def set_editing(self, editing):
         self.editing = editing
-        self.stack.setCurrentWidget(self.editor if editing else self.browser)
+        self.stack.setCurrentWidget(self.ensure_editor() if editing else self.ensure_browser())
 
     def set_editor_text(self, text):
-        if text == self._clean_text and not self.is_dirty():
-            # Already showing exactly this: reloading would only re-highlight
-            # the whole document and drop the cursor and undo history
+        editor = self.ensure_editor()
+        if text == self._clean_text and not self._dirty:
             return
-        # Set the baseline first: setPlainText emits textChanged while it runs,
-        # and the dirty check must not see the old baseline. The document's
-        # signals must stay live — the widget relies on them to lay text out.
-        self._clean_text = text
-        self.editor.setPlainText(text)
-        self.mark_clean()
+        self._loading = True
+        try:
+            editor.setPlainText(text)
+            self.mark_clean(editor.toPlainText())
+        finally:
+            self._loading = False
+
+
+# Match QTextDocument.toPlainText() for selected text.
+_PLAIN_TEXT = str.maketrans({'\u2029': '\n', '\u2028': '\n', '\xa0': ' '})

@@ -11,7 +11,7 @@ from PyQt6.QtWidgets import (QDialog, QGridLayout, QHBoxLayout, QLabel,
 
 from .fonts import mono_stack
 from .icons import svg_icon, svg_pixmap
-from .styles import ghost_button_style
+from .styles import primary_button_style
 
 ARCHIVE_SHORTCUT = "Ctrl+Shift+A"
 DRAWER_SHORTCUT = "Ctrl+Shift+B"
@@ -139,10 +139,9 @@ class ShortcutsDialog(QDialog):
         footer.addWidget(hint)
         footer.addStretch()
         close = QPushButton(" Close")
-        close.setIcon(svg_icon("check", colors['accent']))
+        close.setIcon(svg_icon("check", "#ffffff"))
         close.setCursor(Qt.CursorShape.PointingHandCursor)
-        close.setStyleSheet(ghost_button_style(
-            colors['accent'], colors['btn_bg'], colors['btn_hover']))
+        close.setStyleSheet(primary_button_style(colors, is_dark))
         close.setDefault(True)
         close.clicked.connect(self.accept)
         footer.addWidget(close)

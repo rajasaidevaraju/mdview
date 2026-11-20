@@ -102,7 +102,7 @@ class ArchiveDrawer(QWidget):
     unarchived = pyqtSignal(str)
     closed = pyqtSignal()
 
-    def __init__(self, store, render_html):
+    def __init__(self, store, render_html, *, settings=None):
         super().__init__()
         self.setObjectName("archiveDrawer")
         self.store = store
@@ -163,7 +163,7 @@ class ArchiveDrawer(QWidget):
         self.splitter.addWidget(self.list)
 
         # A MarkdownBrowser so archived documents keep click-to-copy too
-        self.preview = MarkdownBrowser()
+        self.preview = MarkdownBrowser(settings=settings)
         self.preview.setObjectName("archivePreview")
         self.preview.verticalScrollBar().setCursor(Qt.CursorShape.PointingHandCursor)
         self.splitter.addWidget(self.preview)

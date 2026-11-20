@@ -1,6 +1,42 @@
 """Post-processing of the generated HTML for Qt's rich-text engine."""
 
+import html
 import re
+from concurrent.futures import ThreadPoolExecutor
+from threading import local
+
+import markdown
+
+# Each converter owns mutable extension state, so the UI and worker each
+# reuse their own instance.
+_converters = local()
+preview_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mdview-render")
+
+
+def opening_passage(source):
+    if len(source) < 16_384:
+        return None
+    prefix = source[:6_400]
+    boundary = prefix.rfind("\n\n")
+    return prefix[:boundary] if boundary > 0 else prefix
+
+
+def markdown_converter():
+    if not hasattr(_converters, "markdown"):
+        _converters.markdown = markdown.Markdown(extensions=[
+            "fenced_code", "codehilite", "tables", "toc", "extra", "nl2br"])
+    return _converters.markdown
+
+
+def convert_markdown(source, css, row_color, code_color):
+    try:
+        body = markdown_converter().reset().convert(source)
+        body = style_copy_links(shade_table_rows(body, row_color), code_color)
+    except Exception as error:
+        body = (f"<h1>Error rendering markdown</h1><p>{html.escape(str(error))}</p>"
+                f"<pre>{html.escape(source)}</pre>")
+    return css + body
+
 
 BODY = re.compile(r"<tbody>(.*?)</tbody>", re.DOTALL | re.IGNORECASE)
 ROW = re.compile(r"<tr[^>]*>.*?</tr>", re.DOTALL | re.IGNORECASE)

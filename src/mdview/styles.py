@@ -59,6 +59,32 @@ def ghost_button_style(color, bg, hover_bg, disabled_color=None):
     """
 
 
+def primary_button_style(colors, is_dark):
+    """Solid accent button with white text, for a dialog's main action.
+
+    The ghost chip's accent-on-grey label is too faint in the dark theme;
+    white on the accent clears WCAG AA in both themes. Same colours as the
+    toolbar's New button."""
+    hover = '#086bb6' if is_dark else colors['accent_hover']
+    return f"""
+        QPushButton {{
+            background-color: {colors['accent']};
+            color: #ffffff;
+            border: none;
+            border-radius: 6px;
+            padding: 7px 16px;
+            font-size: 13px;
+            font-weight: 600;
+        }}
+        QPushButton:hover {{
+            background-color: {hover};
+        }}
+        QPushButton:pressed {{
+            background-color: #054b86;
+        }}
+    """
+
+
 def tooltip_stylesheet(colors, is_dark):
     """Tooltips are top-level widgets, so this belongs on the application:
     a window stylesheet never reaches them and they keep the system palette.
@@ -86,6 +112,48 @@ def app_stylesheet(colors, is_dark):
             border: none;
             border-bottom: 1px solid {colors['border']};
             padding: 8px 12px;
+        }}
+        QToolBar#mainToolbar {{
+            spacing: 3px;
+        }}
+        QToolBar#mainToolbar::separator {{
+            background: {colors['divider']};
+            width: 1px;
+            margin: 7px 5px;
+        }}
+        QPushButton[toolbarCommand="true"] {{
+            background: transparent;
+            color: {colors['text_main']};
+            border: 1px solid transparent;
+            border-radius: 6px;
+            padding: 0 9px;
+            min-height: 30px;
+            font-size: 13px;
+        }}
+        QPushButton[toolbarCommand="true"]:hover {{
+            background: {colors['btn_bg']};
+        }}
+        QPushButton[toolbarCommand="true"]:pressed {{
+            background: {colors['btn_hover']};
+        }}
+        QPushButton#newDocument {{
+            background: {colors['accent']};
+            color: white;
+            font-weight: 600;
+            padding: 0 12px;
+        }}
+        QPushButton#newDocument:hover {{
+            background: {'#086bb6' if is_dark else colors['accent_hover']};
+        }}
+        QPushButton#newDocument:pressed {{
+            background: #054b86;
+        }}
+        QPushButton[toolbarCommand="true"]:focus {{
+            border-color: {colors['accent_hover']};
+        }}
+        QPushButton#newDocument:disabled, QPushButton[toolbarCommand="true"]:disabled {{
+            background: transparent;
+            color: {colors['text_disabled']};
         }}
         QMainWindow {{ 
             background-color: {colors['bg_main']}; 

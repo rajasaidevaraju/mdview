@@ -1,9 +1,7 @@
 """The main window: tabs, theming, file watching and edit mode."""
 
-import html
 import os
 
-import markdown
 from PyQt6 import sip
 from PyQt6.QtCore import Qt, QSettings, QSize, QTimer
 from PyQt6.QtGui import QIcon
@@ -16,6 +14,7 @@ from PyQt6.QtWidgets import (QApplication, QFileDialog,
 
 from .archive import ArchiveStore
 from .archive_panel import ArchiveDrawer, ArchiveStrip
+from .browser import zoom_key
 from .context_menu import ContextMenu
 from .dialogs import (CANCEL, ERROR, INFO, SAVE, ask_archive,
                       ask_convert_to_utf8, ask_rename, ask_save_changes,
@@ -23,22 +22,27 @@ from .dialogs import (CANCEL, ERROR, INFO, SAVE, ask_archive,
 from .document_tab import DocumentTab
 from .icons import svg_icon
 from .paths import PROJECT_ROOT
-from .render import shade_table_rows, style_copy_links
+from .render import convert_markdown, markdown_converter, opening_passage
 from .scroll_sync import (editor_anchor, scroll_editor_to_line,
                           scroll_view_to_line, view_top_line)
 from .search import SearchBar
 from .shortcuts import (ARCHIVE_SHORTCUT, DRAWER_SHORTCUT, RENAME_SHORTCUT,
                         SHORTCUTS_SHORTCUT, register_shortcuts, show_shortcuts)
-from .styles import (app_stylesheet, code_text_color, ghost_button_style,
-                     markdown_css, table_border_color, tooltip_stylesheet)
+from .styles import (app_stylesheet,
+                     markdown_css, tooltip_stylesheet)
 from .terminal import open_terminal
 from .textfiles import NotUtf8Error, convert_to_utf8, read_text
 from .theme import effective_dark_mode, theme_colors
 from .theme_picker import ThemePicker
+from .toast import show_toast
 from .watcher import DocsWatcher
 from .welcome import WelcomePage
 
 
+
+
+def file_version(stat):
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
 
 
 def display_title(filename):
@@ -56,15 +60,7 @@ class MarkdownViewer(QMainWindow):
         self.project_path = docs_path
         self.archive_store = ArchiveStore(docs_path)
 
-        # Shared markdown converter, reset between files
-        self.md = markdown.Markdown(extensions=[
-            'fenced_code',
-            'codehilite',
-            'tables',
-            'toc',
-            'extra',
-            'nl2br'
-        ])
+        markdown_converter()
         self._html_style = None
         # File path -> mtime at which the user was last told it isn't UTF-8,
         # so a re-render (theme change, refresh) doesn't ask all over again
@@ -98,22 +94,13 @@ class MarkdownViewer(QMainWindow):
 
         # Toolbar
         self.toolbar = QToolBar("Main Toolbar")
+        self.toolbar.setObjectName("mainToolbar")
         self.toolbar.setMovable(False)
         self.addToolBar(Qt.ToolBarArea.TopToolBarArea, self.toolbar)
 
-        self.refresh_btn = QPushButton(" Refresh")
-        self.refresh_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        # An explicit refresh re-reads everything, images in media/ included
-        self.refresh_btn.clicked.connect(lambda: self.load_docs(rerender=True))
-        self.toolbar.addWidget(self.refresh_btn)
-
-        # Spacer
-        spacer1 = QWidget()
-        spacer1.setFixedWidth(10)
-        self.toolbar.addWidget(spacer1)
-
         # Edit / Save actions for the built-in editor
         self.new_btn = QPushButton(" New")
+        self.new_btn.setObjectName("newDocument")
         self.new_btn.setToolTip("New document (Ctrl+N)")
         self.new_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.new_btn.clicked.connect(self.new_document)
@@ -136,6 +123,14 @@ class MarkdownViewer(QMainWindow):
         self.archive_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.archive_btn.clicked.connect(lambda: self.archive_current(confirm=True))
         self.toolbar.addWidget(self.archive_btn)
+
+        self.toolbar.addSeparator()
+
+        self.refresh_btn = QPushButton(" Refresh")
+        self.refresh_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        # An explicit refresh re-reads everything, images in media/ included
+        self.refresh_btn.clicked.connect(lambda: self.load_docs(rerender=True))
+        self.toolbar.addWidget(self.refresh_btn)
 
         self.terminal_btn = QPushButton(" Terminal")
         self.terminal_btn.setToolTip(f"Open a terminal in {self.project_path}")
@@ -168,7 +163,7 @@ class MarkdownViewer(QMainWindow):
         self.body = QSplitter(Qt.Orientation.Vertical)
         self.body.setChildrenCollapsible(False)
         self.body.addWidget(self.tabs)
-        self.archive_drawer = ArchiveDrawer(self.archive_store, self.render_markdown)
+        self.archive_drawer = ArchiveDrawer(self.archive_store, self.render_markdown, settings=self.settings)
         self.archive_drawer.unarchived.connect(self.on_unarchived)
         self.archive_drawer.closed.connect(self.hide_archive)
         self.archive_drawer.hide()
@@ -286,27 +281,26 @@ class MarkdownViewer(QMainWindow):
         show_message(self, heading, text, self.colors, self.is_dark, kind)
 
     def toolbar_button_colors(self):
-        """The theme's primary colour for the everyday actions."""
+        foreground = self.colors['text_main']
+        tab = self.current_tab()
         return {
-            self.refresh_btn: ("refresh", self.colors['accent']),
-            self.new_btn: ("plus", self.colors['accent']),
-            self.edit_btn: ("edit", self.colors['accent']),
-            # Save keeps its green: it signals there is unsaved work
-            self.save_btn: ("save", self.is_dark and '#4ec98a' or '#1a7f37'),
-            self.archive_btn: ("archive", self.colors['accent']),
-            self.terminal_btn: ("terminal", self.is_dark and '#9aa5b1' or '#4a5568'),
-            self.folder_btn: ("folder", self.is_dark and '#9aa5b1' or '#4a5568'),
+            self.new_btn: ("plus", "#ffffff"),
+            self.edit_btn: ("view" if tab and tab.editing else "edit", foreground),
+            self.save_btn: ("save", '#4ec98a' if self.is_dark else '#1a7f37'),
+            self.archive_btn: ("archive", foreground),
+            self.refresh_btn: ("refresh", foreground),
+            self.terminal_btn: ("terminal", foreground),
+            self.folder_btn: ("folder", foreground),
             self.shortcuts_btn: ("keyboard", self.colors['text_muted']),
         }
 
     def style_toolbar_buttons(self):
         for button, (icon_name, color) in self.toolbar_button_colors().items():
+            button.setProperty("toolbarCommand", True)
+            # Tab still reaches them, but a mouse click doesn't leave the
+            # focus ring behind on the button
+            button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
             button.setIcon(svg_icon(icon_name, color))
-            style = ghost_button_style(color, self.colors['btn_bg'], self.colors['btn_hover'])
-            if not button.text():
-                # Icon-only: square it up instead of leaving room for a label
-                style += "QPushButton { padding: 7px 9px; }"
-            button.setStyleSheet(style)
 
     def style_theme_combo(self):
         self.theme_combo.apply_colors(self.colors, self.is_dark)
@@ -336,8 +330,7 @@ class MarkdownViewer(QMainWindow):
             widget = self.tabs.widget(i)
             if isinstance(widget, DocumentTab):
                 widget.rendered = False
-                widget.highlighter.set_theme(self.is_dark)
-                self.style_tab(widget)
+                widget.apply_theme(self.colors, self.is_dark)
                 if widget.file_path is None:
                     # Recolour the close cross for the new palette
                     self.add_close_button(widget)
@@ -378,6 +371,8 @@ class MarkdownViewer(QMainWindow):
 
     def current_view(self):
         tab = self.current_tab()
+        if tab is not None and not tab.editing and tab.browser is not None:
+            tab.browser.finish_loading()
         return tab.current_view() if tab is not None else None
 
 
@@ -389,10 +384,11 @@ class MarkdownViewer(QMainWindow):
             # somebody else's archiving rather than a new document
             self.archive_store.load()
             self.update_archive_ui()
+            archived = self.archive_store.names()
             try:
                 current = {os.path.join(self.docs_path, f)
                            for f in os.listdir(self.docs_path)
-                           if f.endswith(".md") and not self.archive_store.is_archived(f)}
+                           if f.endswith(".md") and f not in archived}
             except OSError:
                 current = set()
             open_files = {tab.file_path for tab in self.document_tabs()
@@ -417,6 +413,14 @@ class MarkdownViewer(QMainWindow):
                 # Re-add the path: the watcher drops files that were replaced
                 if os.path.exists(browser.file_path):
                     self.watcher.rearm(browser.file_path)
+                if browser.saved_version is not None:
+                    saved_version = browser.saved_version
+                    browser.saved_version = None
+                    try:
+                        if file_version(os.stat(browser.file_path)) == saved_version:
+                            continue
+                    except OSError:
+                        pass
                 browser.rendered = False
                 if i == self.tabs.currentIndex():
                     self.render_tab(i, preserve_scroll=True)
@@ -513,8 +517,9 @@ class MarkdownViewer(QMainWindow):
             names = os.listdir(self.docs_path)
         except OSError as e:
             return [], f"Could not read the docs folder: {e}"
+        archived = self.archive_store.names()
         files = sorted(f for f in names
-                       if f.endswith(".md") and not self.archive_store.is_archived(f))
+                       if f.endswith(".md") and f not in archived)
         saved_order = self.settings.value("tab_order", [])
         if saved_order:
             def sort_key(f):
@@ -629,7 +634,6 @@ class MarkdownViewer(QMainWindow):
         tab = self.tabs.widget(index)
         self.add_close_button(tab)
         self.tabs.setCurrentIndex(index)
-        tab.set_editing(True)
         tab.editor.setFocus()
         self.update_edit_ui()
 
@@ -679,7 +683,9 @@ class MarkdownViewer(QMainWindow):
         path = suggested
 
         tab.file_path = path
-        tab.browser.file_path = path
+        if tab.browser is not None:
+            tab.browser.file_path = path
+            tab.browser.remember_zoom()
         name = os.path.basename(path)
         tab.title = display_title(name)
         index = self.tabs.indexOf(tab)
@@ -709,9 +715,11 @@ class MarkdownViewer(QMainWindow):
             if (isinstance(tab.read_error, NotUtf8Error)
                     and not self.offer_utf8_conversion(tab)):
                 return
+            if tab.browser is not None and tab.browser.verticalScrollBar().value():
+                tab.browser.finish_loading()
             # The passage at the top of the view, to open the editor on
             line = (view_top_line(tab.browser, tab.rendered_source)
-                    if tab.rendered_source is not None else 0)
+                    if tab.rendered_source is not None and tab.browser.verticalScrollBar().value() else 0)
             # Pick up anything written to the file since the last render
             if not tab.is_dirty() and not self.reload_editor(tab):
                 return
@@ -745,6 +753,7 @@ class MarkdownViewer(QMainWindow):
     def scroll_view_to(self, tab, line, offset=0):
         """Show the rendering of source `line`, `offset` pixels below the top."""
         if tab.rendered_source is not None and not tab.editing:
+            tab.browser.finish_loading()
             scroll_view_to_line(tab.browser, tab.rendered_source, line, offset)
 
     def later(self, tab, callback):
@@ -807,29 +816,21 @@ class MarkdownViewer(QMainWindow):
             return False
         try:
             with open(tab.file_path, "w", encoding="utf-8") as f:
-                f.write(tab.editor.toPlainText())
+                text = tab.editor.toPlainText()
+                f.write(text)
+                f.flush()
+                tab.saved_version = file_version(os.fstat(f.fileno()))
         except OSError as e:
             self.message("Could not save the file", str(e), ERROR)
             return False
 
-        tab.mark_clean()
+        tab.mark_clean(text)
         self.watcher.rearm(tab.file_path)
-        self.on_dirty_changed(tab)
-        # The watcher will fire for our own write, so re-render right away
         tab.rendered = False
-        self.render_tab(self.tabs.indexOf(tab))
-        self.update_edit_ui()
         return True
-
-    def on_text_edited(self, tab):
-        """Runs on every keystroke, so the tab label and toolbar are only
-        touched when the document flips between clean and dirty."""
-        if tab.is_dirty() != tab.shown_dirty:
-            self.on_dirty_changed(tab)
 
     def on_dirty_changed(self, tab):
         dirty = tab.is_dirty()
-        tab.shown_dirty = dirty
         index = self.tabs.indexOf(tab)
         if index >= 0:
             self.tabs.setTabText(index, tab.title + (" •" if dirty else ""))
@@ -842,7 +843,7 @@ class MarkdownViewer(QMainWindow):
         self.edit_btn.setEnabled(tab is not None)
         self.edit_btn.setText(" View" if editing else " Edit")
         self.edit_btn.setIcon(svg_icon("view" if editing else "edit",
-                                       self.toolbar_button_colors()[self.edit_btn][1]))
+                                       self.colors['text_main']))
         self.edit_btn.setToolTip("Back to the rendered view (Ctrl+E)" if editing
                                  else "Edit this file (Ctrl+E)")
         # Only offer Save when there is something to save
@@ -939,6 +940,14 @@ class MarkdownViewer(QMainWindow):
         else:
             archive.setEnabled(False)
             archive.setToolTip("Save this document before archiving it")
+        copy_path = menu.addAction("Copy file path")
+        copy_path.setIcon(svg_icon("copy", muted, 15))
+        if is_document and tab.file_path is not None:
+            copy_path.triggered.connect(
+                lambda _, p=tab.file_path, i=index: self.copy_tab_path(p, i))
+        else:
+            copy_path.setEnabled(False)
+            copy_path.setToolTip("Save this document to give it a file path")
         menu.addSeparator()
         browse = menu.addAction(
             ("Hide archived documents" if self.archive_drawer.isVisible()
@@ -946,6 +955,15 @@ class MarkdownViewer(QMainWindow):
         browse.setIcon(svg_icon("unarchive", muted, 15))
         browse.triggered.connect(self.toggle_archive)
         menu.exec(self.tabs.tabBar().mapToGlobal(position))
+
+    def copy_tab_path(self, path, index):
+        QApplication.clipboard().setText(path)
+        # Just under the tab the menu was opened on, so the note reads as
+        # belonging to that document
+        bar = self.tabs.tabBar()
+        rect = bar.tabRect(index)
+        anchor = bar.mapTo(self, rect.bottomLeft())
+        show_toast(self, "File path copied", anchor, below=True)
 
     # --- Rename ---
 
@@ -1006,8 +1024,15 @@ class MarkdownViewer(QMainWindow):
             self.message("Could not rename the file", str(e), ERROR)
             return
 
+        old_key, new_key = zoom_key(old_path), zoom_key(new_path)
+        if self.settings.contains(old_key):
+            self.settings.setValue(new_key, self.settings.value(old_key))
+        else:
+            self.settings.remove(new_key)
+        self.settings.remove(old_key)
         tab.file_path = new_path
-        tab.browser.file_path = new_path
+        if tab.browser is not None:
+            tab.browser.file_path = new_path
         tab.title = title
         if old_path in self._encoding_prompted:
             self._encoding_prompted[new_path] = self._encoding_prompted.pop(old_path)
@@ -1086,35 +1111,17 @@ class MarkdownViewer(QMainWindow):
     def add_tab(self, title, file_path):
         # Create the tab without rendering; content is converted lazily
         # the first time the tab is shown (see render_tab)
-        tab = DocumentTab(file_path, title, self.is_dark)
-        self.style_tab(tab)
-        tab.editor.textChanged.connect(lambda t=tab: self.on_text_edited(t))
+        tab = DocumentTab(file_path, title, self.is_dark, colors=self.colors, settings=self.settings)
+        tab.dirty_changed.connect(lambda: self.on_dirty_changed(tab))
+        if file_path is None:
+            tab.set_editing(True)
         return self.tabs.addTab(tab, title)
-
-    def style_tab(self, tab):
-        tab.browser.apply_hover_colors(self.colors['accent'])
-        tab.browser.apply_table_colors(self.colors['html_bg'],
-                                       table_border_color(self.is_dark))
-        # Scoped to the class: a selector-less stylesheet would also style
-        # every child widget, tooltips included
-        tab.browser.setStyleSheet(
-            f"QTextBrowser {{ background-color: {self.colors['html_bg']};"
-            f" border: none; }}")
-        tab.editor.setStyleSheet(f"""
-            QPlainTextEdit {{
-                background-color: {self.colors['html_bg']};
-                color: {self.colors['html_text']};
-                border: none;
-                selection-background-color: {self.colors['selection_bg']};
-                selection-color: white;
-            }}
-        """)
 
     def render_tab(self, index, preserve_scroll=False):
         tab = self.tabs.widget(index)
-        if not isinstance(tab, DocumentTab) or tab.rendered:
+        if not isinstance(tab, DocumentTab) or tab.rendered or tab.editing:
             return
-        browser = tab.browser
+        browser = tab.ensure_browser()
 
         tab.read_error = None
         if tab.file_path is None:
@@ -1136,15 +1143,18 @@ class MarkdownViewer(QMainWindow):
                 md_content = f"# Error\n\nCould not read file: `{e}`"
 
         scroll_pos = browser.verticalScrollBar().value() if preserve_scroll else 0
-        browser.setHtml(self.render_markdown(md_content))
+        passage = opening_passage(md_content) if tab.read_error is None else None
+        if passage is None:
+            browser.setHtml(self.render_markdown(md_content))
+        else:
+            # Keep the current page in place on refresh. On first open, give
+            # Qt a small document it can lay out and paint immediately.
+            if browser.document().isEmpty():
+                browser.setHtml(self.render_markdown(passage))
+            browser.load_in_background(md_content, self.render_options())
         if preserve_scroll:
             browser.verticalScrollBar().setValue(scroll_pos)
-        # An error page is not the document: keep it out of the editor
         tab.rendered_source = md_content if tab.read_error is None else None
-        # Never clobber edits in progress with what is on disk
-        if tab.read_error is None and not tab.editing and not tab.is_dirty():
-            tab.set_editor_text(md_content)
-            self.on_dirty_changed(tab)
         tab.rendered = True
 
         if (isinstance(tab.read_error, NotUtf8Error)
@@ -1156,16 +1166,10 @@ class MarkdownViewer(QMainWindow):
 
     def render_markdown(self, md_content):
         """Markdown to a themed HTML document, for tabs and the archive alike."""
-        try:
-            self.md.reset()
-            html_content = shade_table_rows(self.md.convert(md_content),
-                                            self.colors['table_row_even'])
-            html_content = style_copy_links(html_content, code_text_color(self.is_dark))
-        except Exception as e:
-            html_content = (f"<h1>Error rendering markdown</h1>"
-                            f"<p>{html.escape(str(e))}</p>"
-                            f"<pre>{html.escape(md_content)}</pre>")
-        return self.get_html_style() + html_content
+        return convert_markdown(md_content, *self.render_options())
+
+    def render_options(self):
+        return self.get_html_style(), self.colors['table_row_even'], self.colors['code_text']
 
     def get_html_style(self):
         if self._html_style is None:

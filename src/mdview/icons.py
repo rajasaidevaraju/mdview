@@ -29,6 +29,7 @@ ICONS = {
     "terminal": f'<svg {_STROKE}><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>',
     "alert-circle": f'<svg {_STROKE}><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>',
     "info": f'<svg {_STROKE}><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>',
+    "copy": f'<svg {_STROKE}><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>',
     "check": f'<svg {_STROKE}><polyline points="20 6 9 17 4 12"/></svg>',
     # From Lucide (ISC), Feather's successor: Feather itself has no keyboard
     "keyboard": f'<svg {_STROKE}><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M6 8h.01M10 8h.01M14 8h.01M18 8h.01M8 12h.01M12 12h.01M16 12h.01M7 16h10"/></svg>',

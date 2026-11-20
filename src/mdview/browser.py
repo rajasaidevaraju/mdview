@@ -1,18 +1,19 @@
 """The rendered-markdown view, with click-to-copy for inline code."""
 
 import os
+from urllib.parse import quote
 
-from PyQt6.QtCore import (QEvent, QPropertyAnimation, QRect, QRectF, Qt,
-                          QTimer, QUrl)
-from PyQt6.QtGui import (QColor, QDesktopServices, QIcon, QPainter,
+from PyQt6.QtCore import QEvent, QRect, QRectF, Qt, QTimer, QUrl
+from PyQt6.QtGui import (QColor, QDesktopServices, QIcon, QKeySequence, QPainter,
                          QPainterPath, QPen, QTextCursor, QTextDocument,
                          QTextTable)
-from PyQt6.QtWidgets import (QApplication, QGraphicsOpacityEffect, QLabel,
-                             QTextBrowser, QToolTip)
+from PyQt6.QtWidgets import QApplication, QTextBrowser, QToolTip
 
 from .context_menu import ContextMenu
 from .fonts import MONO_FALLBACK, mono_family
 from .paths import MEDIA_DIR
+from .render import convert_markdown, preview_worker
+from .toast import show_toast
 
 # A link whose target uses this scheme copies the rest of the target instead
 # of navigating, so a document can show one string and copy another:
@@ -30,12 +31,24 @@ TABLE_RADIUS = 8
 TABLE_BORDER = 2
 
 
+def zoom_key(path):
+    return "document_zoom/" + quote(os.path.abspath(path), safe="")
+
+
 class MarkdownBrowser(QTextBrowser):
-    def __init__(self, file_path=None):
+    def __init__(self, file_path=None, *, settings=None):
         super().__init__()
         self.file_path = file_path
+        self._settings = settings
+        self._base_points = None
+        self._zoom_path = None
         self.rendered = False
         self.mtime = None
+        self._pending = None
+        self._queued_render = None
+        self._load_timer = QTimer(self)
+        self._load_timer.setInterval(16)
+        self._load_timer.timeout.connect(self._check_loading)
         self._press_pos = None
         self._hover_frag = None
         self.code_hover_color = "#007acc"
@@ -59,6 +72,7 @@ class MarkdownBrowser(QTextBrowser):
             # A bare #fragment is a jump inside this document, not something
             # the desktop can open
             if not url.path():
+                self.finish_loading()
                 self.scrollToAnchor(url.fragment())
                 return
             if self.file_path:
@@ -93,13 +107,111 @@ class MarkdownBrowser(QTextBrowser):
                 return real
         return None
 
+    def load_in_background(self, source, options):
+        self._cancel_loading()
+        self._queued_render = (source, *options)
+        if self.isVisible():
+            self._load_timer.start()
+
+    def _cancel_loading(self):
+        self._queued_render = None
+        if self._pending is not None:
+            self.destroyed.disconnect(self._pending.cancel)
+            self._pending.cancel()
+            self._pending = None
+        self._load_timer.stop()
+
+    def _check_loading(self):
+        if self._queued_render is not None:
+            self._pending = preview_worker.submit(convert_markdown, *self._queued_render)
+            self._queued_render = None
+            self.destroyed.connect(self._pending.cancel)
+        elif self._pending is not None and self._pending.done():
+            self.finish_loading()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self._queued_render is not None or self._pending is not None:
+            self._load_timer.start()
+
+    def hideEvent(self, event):
+        self._load_timer.stop()
+        super().hideEvent(event)
+
+    def finish_loading(self):
+        if self._queued_render is not None:
+            html = convert_markdown(*self._queued_render)
+        elif self._pending is not None:
+            html = self._pending.result()
+        else:
+            return
+        cursor = self.textCursor()
+        position, anchor = cursor.position(), cursor.anchor()
+        scroll = self.verticalScrollBar().value()
+        self.setHtml(html)
+        cursor = self.textCursor()
+        last = self.document().characterCount() - 1
+        cursor.setPosition(min(anchor, last))
+        cursor.setPosition(min(position, last), QTextCursor.MoveMode.KeepAnchor)
+        self.setTextCursor(cursor)
+        self.verticalScrollBar().setValue(scroll)
+
+    def keyPressEvent(self, event):
+        if (event.matches(QKeySequence.StandardKey.SelectAll)
+                or event.matches(QKeySequence.StandardKey.MoveToEndOfDocument)):
+            self.finish_loading()
+        previous_size = self.font().pointSizeF()
+        super().keyPressEvent(event)
+        if self.font().pointSizeF() != previous_size:
+            self.remember_zoom()
+
+    def _restore_zoom(self):
+        if self._settings is None:
+            return
+        current = self.font()
+        if self._base_points is None:
+            self._base_points = current.pointSizeF()
+        offset = 0
+        if self.file_path:
+            try:
+                offset = self._settings.value(zoom_key(self.file_path), 0, type=float)
+            except (TypeError, ValueError):
+                pass
+        elif self._zoom_path is None:
+            return
+        self._zoom_path = self.file_path
+        points = self._base_points + offset
+        if points > 0 and points != current.pointSizeF():
+            current.setPointSizeF(points)
+            self.setFont(current)
+
+    def remember_zoom(self):
+        if self.file_path and self._settings is not None and self._base_points is not None:
+            offset = self.font().pointSizeF() - self._base_points
+            key = zoom_key(self.file_path)
+            if offset:
+                self._settings.setValue(key, offset)
+            else:
+                self._settings.remove(key)
+
+    def zoomIn(self, steps=1):
+        super().zoomIn(steps)
+        self.remember_zoom()
+
+    def zoomOut(self, steps=1):
+        super().zoomOut(steps)
+        self.remember_zoom()
+
     def setHtml(self, html):
+        self._cancel_loading()
         # Positions from the old document mean nothing in the new one
         self._clear_hover()
         self._span_cache = None
+        self._restore_zoom()
         super().setHtml(html)
 
     def contextMenuEvent(self, event):
+        self.finish_loading()
         standard = self.createStandardContextMenu(event.pos())
         for action in standard.actions():
             action.setIcon(QIcon())
@@ -145,7 +257,10 @@ class MarkdownBrowser(QTextBrowser):
     def wheelEvent(self, event):
         # The text moves out from under a stationary pointer
         self._clear_hover()
+        previous_size = self.font().pointSizeF()
         super().wheelEvent(event)
+        if self.font().pointSizeF() != previous_size:
+            self.remember_zoom()
 
     def _show_copy_hint(self, target, global_pos):
         """Spell out what a copy link will copy; its label doesn't say."""
@@ -381,31 +496,4 @@ class MarkdownBrowser(QTextBrowser):
         if text:
             shown = text if len(text) <= 60 else text[:57] + "..."
             label = f"Copied: {shown}"
-        toast = QLabel(label, viewport)
-        toast.setStyleSheet("""
-            background-color: #323232;
-            color: #ffffff;
-            border-radius: 6px;
-            padding: 4px 10px;
-            font-size: 12px;
-            font-weight: bold;
-        """)
-        toast.adjustSize()
-        x = max(4, min(pos.x() + 12, viewport.width() - toast.width() - 4))
-        y = max(pos.y() - toast.height() - 8, 4)
-        toast.move(x, y)
-        toast.show()
-
-        effect = QGraphicsOpacityEffect(toast)
-        toast.setGraphicsEffect(effect)
-        fade = QPropertyAnimation(effect, b"opacity", toast)
-        fade.setStartValue(1.0)
-        fade.setEndValue(0.0)
-        fade.setDuration(400)
-        fade.finished.connect(toast.deleteLater)
-        # Parented to the toast: a viewport torn down first (tab closed) takes
-        # the timer with it, instead of firing on a deleted animation
-        hold = QTimer(toast)
-        hold.setSingleShot(True)
-        hold.timeout.connect(fade.start)
-        hold.start(800)
+        show_toast(viewport, label, pos)
