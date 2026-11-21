@@ -3,7 +3,7 @@
 import os
 from urllib.parse import quote
 
-from PyQt6.QtCore import QEvent, QRect, QRectF, Qt, QTimer, QUrl
+from PyQt6.QtCore import QEvent, QObject, pyqtSignal, QRect, QRectF, Qt, QTimer, QUrl
 from PyQt6.QtGui import (QColor, QDesktopServices, QIcon, QKeySequence, QPainter,
                          QPainterPath, QPen, QTextCursor, QTextDocument,
                          QTextTable)
@@ -45,7 +45,17 @@ def stored_zoom(settings, path):
         return 0.0
 
 
+class _RenderCompletion(QObject):
+    # The future keeps this emitter alive even if its browser is closed.
+    finished = pyqtSignal(object)
+
+    def notify(self, future):
+        self.finished.emit(future)
+
+
 class MarkdownBrowser(QTextBrowser):
+    preview_ready = pyqtSignal()
+
     def __init__(self, file_path=None, *, settings=None):
         super().__init__()
         self.file_path = file_path
@@ -57,7 +67,10 @@ class MarkdownBrowser(QTextBrowser):
         self._pending = None
         self._queued_render = None
         self._load_timer = QTimer(self)
-        self._load_timer.setInterval(16)
+        self._completion = _RenderCompletion()
+        self._completion.finished.connect(self._on_render_done, Qt.ConnectionType.QueuedConnection)
+        self._load_timer.setSingleShot(True)
+        self._load_timer.setInterval(0)
         self._load_timer.timeout.connect(self._check_loading)
         self._press_pos = None
         self._hover_frag = None
@@ -133,10 +146,19 @@ class MarkdownBrowser(QTextBrowser):
 
     def _check_loading(self):
         if self._queued_render is not None:
-            self._pending = preview_worker.submit(convert_markdown, *self._queued_render)
+            self._pending = preview_worker().submit(convert_markdown, *self._queued_render)
             self._queued_render = None
             self.destroyed.connect(self._pending.cancel)
+            self._pending.add_done_callback(self._completion.notify)
         elif self._pending is not None and self._pending.done():
+            self.finish_loading()
+
+    @property
+    def loading(self):
+        return self._queued_render is not None or self._pending is not None
+
+    def _on_render_done(self, future):
+        if future is self._pending and self.isVisible():
             self.finish_loading()
 
     def showEvent(self, event):
@@ -165,6 +187,7 @@ class MarkdownBrowser(QTextBrowser):
         cursor.setPosition(min(position, last), QTextCursor.MoveMode.KeepAnchor)
         self.setTextCursor(cursor)
         self.verticalScrollBar().setValue(scroll)
+        self.preview_ready.emit()
 
     def keyPressEvent(self, event):
         if (event.matches(QKeySequence.StandardKey.SelectAll)

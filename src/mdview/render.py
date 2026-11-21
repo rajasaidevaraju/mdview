@@ -2,15 +2,29 @@
 
 import html
 import re
-from concurrent.futures import ThreadPoolExecutor
 from threading import local
 
-import markdown
+# Markdown and the worker thread are loaded on first use, not at import:
+# together they cost ~70 ms that would otherwise delay the first window.
 
 # Each converter owns mutable extension state, so the UI and worker each
 # reuse their own instance.
 _converters = local()
-preview_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mdview-render")
+_worker = None
+
+
+def preview_worker():
+    """The thread that renders long documents in the background."""
+    global _worker
+    if _worker is None:
+        from concurrent.futures import ThreadPoolExecutor
+        _worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mdview-render")
+    return _worker
+
+
+def warm_up():
+    """Load Markdown on the worker thread, off the UI thread's startup path."""
+    preview_worker().submit(markdown_converter)
 
 
 def opening_passage(source):
@@ -23,8 +37,19 @@ def opening_passage(source):
 
 def markdown_converter():
     if not hasattr(_converters, "markdown"):
+        import markdown
+        from markdown.extensions.codehilite import CodeHiliteExtension
+        from markdown.extensions.extra import ExtraExtension
+        from markdown.extensions.fenced_code import FencedCodeExtension
+        from markdown.extensions.nl2br import Nl2BrExtension
+        from markdown.extensions.tables import TableExtension
+        from markdown.extensions.toc import TocExtension
+
+        # Instances rather than names: a name makes Markdown scan every
+        # installed package's entry points for it first (~30 ms)
         _converters.markdown = markdown.Markdown(extensions=[
-            "fenced_code", "codehilite", "tables", "toc", "extra", "nl2br"])
+            FencedCodeExtension(), CodeHiliteExtension(), TableExtension(),
+            TocExtension(), ExtraExtension(), Nl2BrExtension()])
     return _converters.markdown
 
 

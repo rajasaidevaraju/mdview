@@ -15,6 +15,7 @@ class DocumentTab(QWidget):
     """A lightweight tab until its browser or editor is needed."""
 
     dirty_changed = pyqtSignal()
+    preview_ready = pyqtSignal()
 
     def __init__(self, file_path, title, is_dark=True, *, colors=None, settings=None):
         super().__init__()
@@ -24,6 +25,7 @@ class DocumentTab(QWidget):
         self.rendered = False
         self.mtime = None
         self.saved_version = None
+        self.editor_version = None
         self.editing = False
         self.read_error = None
         self.rendered_source = None
@@ -43,6 +45,7 @@ class DocumentTab(QWidget):
     def ensure_browser(self):
         if self.browser is None:
             self.browser = MarkdownBrowser(self.file_path, settings=self.settings)
+            self.browser.preview_ready.connect(self.preview_ready)
             self.browser.verticalScrollBar().setCursor(Qt.CursorShape.PointingHandCursor)
             self.browser.horizontalScrollBar().setCursor(Qt.CursorShape.PointingHandCursor)
             self.stack.addWidget(self.browser)

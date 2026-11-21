@@ -5,6 +5,7 @@ from PyQt6.QtGui import QColor, QTextCharFormat, QTextCursor, QTextDocument
 from PyQt6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QLineEdit,
                              QSizePolicy, QTextEdit, QToolButton, QWidget)
 
+from .browser import MarkdownBrowser
 from .icons import svg_icon, svg_pixmap
 
 # Highlighting every match costs one extra selection each; past this many the
@@ -228,10 +229,11 @@ class SearchBar(QWidget):
         view = self.view_provider()
         if view is not self._painted_view:
             self._clear_paint()
-        if not text or view is None:
+        pending = isinstance(view, MarkdownBrowser) and view.loading
+        if not text or view is None or pending:
             self._matches, self._current, self._cache_key = [], -1, None
             self._clear_paint()
-            self._update_status()
+            self._update_status(loading=pending)
             return
 
         matches = self._collect(view, text)
@@ -293,11 +295,13 @@ class SearchBar(QWidget):
             # The tab was closed and its view deleted
             pass
 
-    def _update_status(self):
+    def _update_status(self, loading=False):
         text = self.input.text()
         total = len(self._matches) if text else 0
         if not text:
             label, state = "", ""
+        elif loading:
+            label, state = "Searching…", ""
         elif total == 0:
             label, state = "No results", "none"
         else:

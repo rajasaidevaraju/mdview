@@ -217,7 +217,9 @@ class ArchiveDrawer(QWidget):
         return item.data(Qt.ItemDataRole.UserRole) if item is not None else None
 
     def show_selected(self):
-        if self.colors is None:
+        # Nothing to show while hidden: opening the drawer rebuilds it, and
+        # skipping this keeps Markdown off the startup path
+        if self.colors is None or not self.isVisible():
             return
         name = self.selected_name()
         self.unarchive_btn.setEnabled(name is not None)

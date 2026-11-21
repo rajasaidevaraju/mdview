@@ -4,7 +4,7 @@ import html
 import os
 
 from PyQt6.QtCore import Qt
-from PyQt6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QLineEdit,
+from PyQt6.QtWidgets import (QDialog, QMessageBox, QHBoxLayout, QLabel, QLineEdit,
                              QPushButton, QVBoxLayout)
 
 from .fonts import mono_stack
@@ -141,6 +141,26 @@ def ask_save_changes(parent, title, colors, is_dark):
     dialog = SaveChangesDialog(parent, title, colors, is_dark)
     dialog.exec()
     return dialog.choice
+
+
+def ask_save_conflict(parent, title, exists):
+    dialog = QMessageBox(parent)
+    dialog.setWindowTitle("Document changed on disk")
+    dialog.setTextFormat(Qt.TextFormat.PlainText)
+    status = "changed" if exists else "was removed"
+    dialog.setText(f"“{title}” {status} since you opened it for editing.")
+    role = QMessageBox.ButtonRole
+    keep = dialog.addButton("Keep editing", role.RejectRole)
+    reload = dialog.addButton("Reload from disk", role.DestructiveRole) if exists else None
+    overwrite = dialog.addButton("Overwrite" if exists else "Recreate", role.AcceptRole)
+    dialog.setDefaultButton(keep)
+    dialog.setEscapeButton(keep)
+    dialog.exec()
+    if dialog.clickedButton() is overwrite:
+        return SAVE
+    if reload is not None and dialog.clickedButton() is reload:
+        return DISCARD
+    return CANCEL
 
 
 class ConfirmArchiveDialog(QDialog):

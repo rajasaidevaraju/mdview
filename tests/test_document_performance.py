@@ -4,11 +4,13 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from threading import Event
 from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PyQt6.QtCore import QSettings
+from PyQt6.QtCore import QSettings, QTimer
+from PyQt6.QtTest import QSignalSpy
 from PyQt6.QtGui import QTextCursor
 from PyQt6.QtWidgets import QApplication
 
@@ -94,12 +96,30 @@ class DocumentPerformanceTests(unittest.TestCase):
         source = ("# Start\n\nSee [the end][ref].\n\n" + "A paragraph.\n\n" * 1600
                   + "Final passage\n\n[ref]: https://example.org/")
         path.write_text(source, encoding="utf-8")
-        self.window.select_tab(2)
-        browser = self.window.current_tab().browser
-        self.assertIn("Start", browser.toPlainText())
-        self.assertNotIn("Final passage", browser.toPlainText())
-        # A search before the worker finishes must include the entire file.
-        self.window.search_bar.input.setText("Final passage")
+        from mdview.render import convert_markdown
+
+        release = Event()
+
+        def slow_render(*args):
+            if not release.wait(5):
+                raise AssertionError("Search blocked the event loop")
+            return convert_markdown(*args)
+
+        self.window.show()
+        with patch("mdview.browser.convert_markdown", side_effect=slow_render):
+            self.window.select_tab(2)
+            browser = self.window.current_tab().browser
+            self.assertIn("Start", browser.toPlainText())
+            self.assertNotIn("Final passage", browser.toPlainText())
+            ready = QSignalSpy(browser.preview_ready)
+            search = self.window.search_bar
+            search.show_bar()
+            search.input.setText("Start")
+            search.input.setText("Final passage")
+            self.assertEqual(search.count_label.text(), "Searching…")
+            # Only the GUI event loop can release the worker.
+            QTimer.singleShot(10, release.set)
+            self.assertTrue(ready.wait(5000))
         self.assertEqual(browser.textCursor().selectedText(), "Final passage")
         self.assertIn('href="https://example.org/"', browser.toHtml())
 
@@ -113,6 +133,84 @@ class DocumentPerformanceTests(unittest.TestCase):
         self.window.handle_fs_change({str(path)}, False)
         browser.finish_loading()
         self.assertEqual(browser.toPlainText(), "Replacement")
+
+    def test_failed_save_preserves_file_and_buffer(self):
+        self.window.toggle_edit_mode()
+        tab = self.window.current_tab()
+        path = Path(tab.file_path)
+        original = path.read_bytes()
+        tab.editor.insertPlainText("edit")
+        with patch("mdview.textfiles.os.replace", side_effect=OSError("disk full")), \
+                patch.object(self.window, "message"):
+            self.assertFalse(self.window.save_tab(tab))
+        self.assertEqual(path.read_bytes(), original)
+        self.assertTrue(tab.is_dirty())
+        self.assertFalse(list(self.folder.glob(".mdview-*.tmp")))
+
+    def test_external_edit_conflict_choices(self):
+        self.window.toggle_edit_mode()
+        tab = self.window.current_tab()
+        path = Path(tab.file_path)
+        tab.editor.insertPlainText("local")
+        path.write_text("external")
+        with patch("mdview.window.ask_save_conflict", return_value="cancel"):
+            self.assertFalse(self.window.save_tab(tab))
+        self.assertTrue(tab.is_dirty())
+        self.assertEqual(path.read_text(), "external")
+        with patch("mdview.window.ask_save_conflict", return_value="discard"):
+            self.assertFalse(self.window.save_tab(tab))
+        self.assertEqual(tab.editor.toPlainText(), "external")
+        self.assertFalse(tab.is_dirty())
+        tab.editor.insertPlainText("local")
+        path.write_text("another change")
+        with patch("mdview.window.ask_save_conflict", return_value="save"):
+            self.assertTrue(self.window.save_tab(tab))
+        self.assertEqual(path.read_text(), tab.editor.toPlainText())
+
+    def test_new_document_name_collision_and_retry(self):
+        self.window.new_document()
+        tab = self.window.current_tab()
+        tab.editor.insertPlainText("draft")
+        occupied = self.folder / "a.md"
+        original = occupied.read_bytes()
+        fresh = self.folder / "fresh.md"
+        with patch.object(self.window, "choose_file_path", side_effect=[str(occupied), str(fresh)]), \
+                patch.object(self.window, "message"):
+            self.assertFalse(self.window.save_tab(tab))
+            self.assertIsNone(tab.file_path)
+            self.assertEqual(tab.title, "untitled")
+            self.assertTrue(tab.is_dirty())
+            self.assertEqual(occupied.read_bytes(), original)
+            self.assertTrue(self.window.save_tab(tab))
+        self.assertEqual(tab.file_path, str(fresh))
+        self.assertEqual(fresh.read_text(), "draft")
+
+    def test_cancel_folder_switch_preserves_startup_folder(self):
+        destination = self.folder / "other"
+        destination.mkdir()
+        self.window.settings.setValue("docs_path", str(self.folder))
+        self.window.toggle_edit_mode()
+        self.window.current_tab().editor.insertPlainText("draft")
+        with patch("mdview.window.QFileDialog.getExistingDirectory", return_value=str(destination)), \
+                patch.object(self.window, "ask_to_save", side_effect=["cancel", "discard"]):
+            self.window.choose_folder()
+            self.assertEqual(self.window.settings.value("docs_path"), str(self.folder))
+            self.assertEqual(self.window.docs_path, str(self.folder))
+            self.window.choose_folder()
+        self.assertEqual(self.window.settings.value("docs_path"), str(destination))
+
+    def test_saves_through_symlink(self):
+        target = self.folder / "original.txt"
+        target.write_text("original")
+        link = self.folder / "a.md"
+        link.unlink()
+        link.symlink_to(target)
+        self.window.toggle_edit_mode()
+        tab = self.window.current_tab()
+        tab.editor.insertPlainText("local ")
+        self.assertTrue(self.window.save_tab(tab))
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(target.read_text(), "local original")
 
     def test_editor_follows_document_zoom(self):
         from PyQt6.QtCore import QPoint, QPointF, Qt
