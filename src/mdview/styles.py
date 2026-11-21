@@ -328,25 +328,70 @@ def app_stylesheet(colors, is_dark):
             background-color: {colors['toolbar_bg']};
             border-bottom: 1px solid {colors['border']};
         }}
-        #searchBar QLineEdit {{
-            background: {colors['bg_tab']};
-            color: {colors['text_main']};
+        #searchField {{
+            background: {colors['bg_tab_pane']};
             border: 1px solid {colors['border']};
-            border-radius: 4px;
-            padding: 4px 10px;
+            border-radius: 6px;
         }}
-        #searchBar QLineEdit:focus {{
-            border-color: {colors['accent']};
+        #searchField[focus="true"] {{
+            border: 1px solid {colors['accent']};
         }}
-        #searchBar QPushButton {{
+        #searchField[state="none"] {{
+            border: 1px solid {'#f14c4c' if is_dark else '#d32f2f'};
+        }}
+        #searchField QLineEdit {{
             background: transparent;
             color: {colors['text_main']};
             border: none;
-            border-radius: 4px;
-            padding: 4px 8px;
+            padding: 0;
+            selection-background-color: {colors['selection_bg']};
+            selection-color: white;
         }}
-        #searchBar QPushButton:hover {{
-            background: {colors['bg_tab']};
+        #searchIcon {{
+            background: transparent;
+        }}
+        #searchBar QToolButton#searchClear {{
+            padding: 2px;
+            min-width: 16px;
+            min-height: 16px;
+            border-radius: 4px;
+        }}
+        #searchCount {{
+            color: {colors['text_muted']};
+            font-size: 12px;
+            padding: 0 4px;
+        }}
+        #searchCount[state="none"] {{
+            color: {'#f14c4c' if is_dark else '#d32f2f'};
+        }}
+        #searchBar QToolButton {{
+            background: transparent;
+            color: {colors['text_main']};
+            border: 1px solid transparent;
+            border-radius: 5px;
+            padding: 4px;
+            min-width: 20px;
+            min-height: 20px;
+        }}
+        #searchBar QToolButton:hover {{
+            background: {colors['btn_bg']};
+        }}
+        #searchBar QToolButton:pressed {{
+            background: {colors['btn_hover']};
+        }}
+        #searchBar QToolButton:disabled {{
+            background: transparent;
+            color: {colors['text_disabled']};
+        }}
+        #searchCase {{
+            font-weight: 600;
+            font-size: 12px;
+            padding: 4px 6px;
+        }}
+        #searchBar QToolButton#searchCase:checked {{
+            background: {colors['selection_bg']};
+            color: #ffffff;
+            border: 1px solid {colors['accent']};
         }}
         QTabBar::tab:selected {{
             background: {colors['tab_selected_bg']};

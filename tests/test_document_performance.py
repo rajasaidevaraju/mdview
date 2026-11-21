@@ -114,6 +114,30 @@ class DocumentPerformanceTests(unittest.TestCase):
         browser.finish_loading()
         self.assertEqual(browser.toPlainText(), "Replacement")
 
+    def test_editor_follows_document_zoom(self):
+        from PyQt6.QtCore import QPoint, QPointF, Qt
+        from PyQt6.QtGui import QWheelEvent
+
+        def ctrl_wheel(widget, delta):
+            QApplication.sendEvent(widget, QWheelEvent(
+                QPointF(4, 4), QPointF(4, 4), QPoint(), QPoint(0, delta),
+                Qt.MouseButton.NoButton, Qt.KeyboardModifier.ControlModifier,
+                Qt.ScrollPhase.ScrollUpdate, False))
+
+        tab = self.window.current_tab()
+        browser = tab.browser
+        base = tab.ensure_editor().font().pointSizeF()
+        ctrl_wheel(browser.viewport(), 120)
+        ctrl_wheel(browser.viewport(), 120)
+        tab.set_editing(True)
+        self.assertEqual(tab.editor.font().pointSizeF(), base + 2)
+        # Zooming while editing carries back to the preview and is saved
+        ctrl_wheel(tab.editor.viewport(), -120)
+        self.assertEqual(tab.editor.font().pointSizeF(), base + 1)
+        self.assertEqual(browser.zoom_offset(), 1)
+        tab.set_editing(False)
+        self.assertEqual(browser.zoom_offset(), 1)
+
     def test_document_zoom_survives_restart(self):
         from PyQt6.QtCore import QPoint, QPointF, Qt
         from PyQt6.QtGui import QWheelEvent

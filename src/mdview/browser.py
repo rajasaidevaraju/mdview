@@ -35,6 +35,16 @@ def zoom_key(path):
     return "document_zoom/" + quote(os.path.abspath(path), safe="")
 
 
+def stored_zoom(settings, path):
+    """The saved zoom offset, in points, for the document at path."""
+    if settings is None or not path:
+        return 0.0
+    try:
+        return settings.value(zoom_key(path), 0, type=float)
+    except (TypeError, ValueError):
+        return 0.0
+
+
 class MarkdownBrowser(QTextBrowser):
     def __init__(self, file_path=None, *, settings=None):
         super().__init__()
@@ -168,22 +178,31 @@ class MarkdownBrowser(QTextBrowser):
     def _restore_zoom(self):
         if self._settings is None:
             return
-        current = self.font()
         if self._base_points is None:
-            self._base_points = current.pointSizeF()
-        offset = 0
-        if self.file_path:
-            try:
-                offset = self._settings.value(zoom_key(self.file_path), 0, type=float)
-            except (TypeError, ValueError):
-                pass
-        elif self._zoom_path is None:
+            self._base_points = self.font().pointSizeF()
+        if not self.file_path and self._zoom_path is None:
             return
         self._zoom_path = self.file_path
+        self._apply_zoom(stored_zoom(self._settings, self.file_path))
+
+    def _apply_zoom(self, offset):
+        current = self.font()
         points = self._base_points + offset
         if points > 0 and points != current.pointSizeF():
             current.setPointSizeF(points)
             self.setFont(current)
+
+    def zoom_offset(self):
+        """Points above (or below) the default size, shared with the editor."""
+        if self._base_points is None:
+            return stored_zoom(self._settings, self.file_path)
+        return self.font().pointSizeF() - self._base_points
+
+    def set_zoom_offset(self, offset):
+        if self._base_points is None:
+            self._base_points = self.font().pointSizeF()
+        self._apply_zoom(offset)
+        self.remember_zoom()
 
     def remember_zoom(self):
         if self.file_path and self._settings is not None and self._base_points is not None:

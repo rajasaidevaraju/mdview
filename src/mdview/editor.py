@@ -1,7 +1,7 @@
 """The raw-markdown editor: indentation and wrap-the-selection typing."""
 
-from PyQt6.QtCore import Qt
-from PyQt6.QtGui import QFont, QTextCursor
+from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtGui import QFont, QKeySequence, QTextCursor
 from PyQt6.QtWidgets import QFrame, QPlainTextEdit
 
 from .fonts import EDITOR_POINT_SIZE, mono_family
@@ -24,18 +24,58 @@ PAIRS = {
 
 
 class MarkdownEditor(QPlainTextEdit):
+    # Emitted when the user zooms here, so the rendered view can follow
+    zoom_changed = pyqtSignal()
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setFrameShape(QFrame.Shape.NoFrame)
         font = QFont(mono_family())
         font.setStyleHint(QFont.StyleHint.Monospace)
         font.setPointSize(EDITOR_POINT_SIZE)
-        self.setFont(font)
-        self.setTabStopDistance(self.fontMetrics().horizontalAdvance(' ') * len(INDENT))
+        self._set_font(font)
         self.document().setDocumentMargin(18)
         self.verticalScrollBar().setCursor(Qt.CursorShape.PointingHandCursor)
 
+    def _set_font(self, font):
+        self.setFont(font)
+        self.setTabStopDistance(self.fontMetrics().horizontalAdvance(' ') * len(INDENT))
+
+    def zoom_offset(self):
+        """Points above (or below) the default size, shared with the preview."""
+        return self.font().pointSizeF() - EDITOR_POINT_SIZE
+
+    def set_zoom_offset(self, offset):
+        points = EDITOR_POINT_SIZE + offset
+        if points > 0 and points != self.font().pointSizeF():
+            font = self.font()
+            font.setPointSizeF(points)
+            self._set_font(font)
+
+    def _zoom_by(self, steps):
+        before = self.zoom_offset()
+        self.set_zoom_offset(before + steps)
+        if self.zoom_offset() != before:
+            self.zoom_changed.emit()
+
+    def wheelEvent(self, event):
+        # Qt only zooms read-only text on Ctrl+wheel; match the preview
+        if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            delta = event.angleDelta().y()
+            if delta:
+                self._zoom_by(1 if delta > 0 else -1)
+            event.accept()
+            return
+        super().wheelEvent(event)
+
     def keyPressEvent(self, event):
+        if event.matches(QKeySequence.StandardKey.ZoomIn):
+            self._zoom_by(1)
+            return
+        if event.matches(QKeySequence.StandardKey.ZoomOut):
+            self._zoom_by(-1)
+            return
+
         cursor = self.textCursor()
 
         if event.key() == Qt.Key.Key_Tab:

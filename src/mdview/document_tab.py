@@ -4,7 +4,7 @@ from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QTextCursor
 from PyQt6.QtWidgets import QStackedLayout, QWidget
 
-from .browser import MarkdownBrowser
+from .browser import MarkdownBrowser, stored_zoom, zoom_key
 from .editor import MarkdownEditor
 from .highlighter import MarkdownHighlighter
 from .styles import table_border_color
@@ -57,6 +57,7 @@ class DocumentTab(QWidget):
             document = self.editor.document()
             self.highlighter = MarkdownHighlighter(document, self.is_dark)
             document.contentsChange.connect(self._content_changed)
+            self.editor.zoom_changed.connect(self._editor_zoomed)
         return self.editor
 
     def apply_theme(self, colors, is_dark):
@@ -128,8 +129,26 @@ class DocumentTab(QWidget):
         return self.editor if self.editing else self.browser
 
     def set_editing(self, editing):
+        # Both views show the document at one zoom level: carry it across
+        if editing:
+            offset = (self.browser.zoom_offset() if self.browser is not None
+                      else stored_zoom(self.settings, self.file_path))
+            self.ensure_editor().set_zoom_offset(offset)
+        elif self.editor is not None:
+            self.ensure_browser().set_zoom_offset(self.editor.zoom_offset())
         self.editing = editing
         self.stack.setCurrentWidget(self.ensure_editor() if editing else self.ensure_browser())
+
+    def _editor_zoomed(self):
+        offset = self.editor.zoom_offset()
+        if self.browser is not None:
+            self.browser.set_zoom_offset(offset)
+        elif self.file_path and self.settings is not None:
+            key = zoom_key(self.file_path)
+            if offset:
+                self.settings.setValue(key, offset)
+            else:
+                self.settings.remove(key)
 
     def set_editor_text(self, text):
         editor = self.ensure_editor()

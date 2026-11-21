@@ -145,6 +145,7 @@ class MarkdownViewer(QMainWindow):
 
         # Search Bar (Ctrl+F)
         self.search_bar = SearchBar(self.current_view)
+        self.search_bar.apply_colors(self.colors, self.is_dark)
         self.layout.addWidget(self.search_bar)
 
         # Tabs
@@ -322,6 +323,7 @@ class MarkdownViewer(QMainWindow):
         self.apply_qss()
         self.style_toolbar_buttons()
         self.style_theme_combo()
+        self.search_bar.apply_colors(self.colors, self.is_dark)
         # Invalidate cached CSS and mark tabs for lazy re-render
         self._html_style = None
         self.apply_archive_colors()
@@ -364,8 +366,7 @@ class MarkdownViewer(QMainWindow):
         self.save_last_tab(index)
         self.render_tab(index)
         self.update_edit_ui()
-
-    # --- Search ---
+        self.search_bar.refresh()
 
     # --- Search ---
 
