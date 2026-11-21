@@ -3,7 +3,7 @@
 import os
 
 from PyQt6 import sip
-from PyQt6.QtCore import Qt, QSettings, QSize, QTimer
+from PyQt6.QtCore import QEvent, QObject, Qt, QSettings, QSize, QTimer
 from PyQt6.QtGui import QIcon
 from PyQt6.QtWidgets import (QApplication, QFileDialog,
                              QLabel,
@@ -17,7 +17,7 @@ from .archive_panel import ArchiveDrawer, ArchiveStrip
 from .browser import zoom_key
 from .context_menu import ContextMenu
 from .dialogs import (CANCEL, DISCARD, ERROR, INFO, SAVE, ask_archive, ask_save_conflict,
-                      ask_convert_to_utf8, ask_rename, ask_save_changes,
+                      ask_convert_to_utf8, ask_rename, ask_save_changes, ask_save_name,
                       show_message)
 from .document_tab import DocumentTab
 from .icons import svg_icon
@@ -37,7 +37,7 @@ from .theme import effective_dark_mode, theme_colors
 from .theme_picker import ThemePicker
 from .toast import show_toast
 from .watcher import DocsWatcher
-from .welcome import WelcomePage
+from .welcome import LoadingPage, WelcomePage
 
 
 
@@ -46,10 +46,32 @@ def display_title(filename):
     return filename[:-3] if filename.lower().endswith(".md") else filename
 
 
+class AfterFirstPaint(QObject):
+    """Calls `callback` once `widget` has been painted for the first time.
+
+    A zero-delay timer alone can fire before the window's first paint and
+    hold it back; one started from inside the paint runs after it."""
+
+    def __init__(self, widget, callback):
+        super().__init__(widget)
+        self.callback = callback
+        widget.installEventFilter(self)
+
+    def eventFilter(self, watched, event):
+        if event.type() == QEvent.Type.Paint:
+            watched.removeEventFilter(self)
+            QTimer.singleShot(0, self.callback)
+            self.deleteLater()
+        return False
+
+
 class MarkdownViewer(QMainWindow):
-    def __init__(self, docs_path=None, missing=None):
+    def __init__(self, docs_path=None, missing=None, load_after_paint=False):
         """Open `docs_path`, or with None, a welcome page that asks for a
-        folder. `missing` is a remembered folder that has since gone."""
+        folder. `missing` is a remembered folder that has since gone.
+
+        With `load_after_paint`, the documents are loaded once the window is
+        on screen, so it appears without waiting for the first render."""
         super().__init__()
         self.docs_path = docs_path
         # The terminal opens in the docs folder
@@ -207,10 +229,27 @@ class MarkdownViewer(QMainWindow):
         self.apply_archive_colors()
         self.welcome.apply_colors(self.colors, self.is_dark)
         self.show_folder_state()
+        # Shown in the first frame, until the documents have loaded
+        self.loading = None
         if self.docs_path:
-            self.load_docs()
+            if load_after_paint:
+                self.loading = LoadingPage(self.icon_path, self.docs_path)
+                self.loading.apply_colors(self.colors, self.is_dark)
+                self.pages.addWidget(self.loading)
+                self.pages.setCurrentWidget(self.loading)
+                AfterFirstPaint(self.loading, self.finish_loading_page)
+            else:
+                self.load_docs()
 
     # --- Docs folder ---
+
+    def finish_loading_page(self):
+        """Load the documents behind the loading page, then swap it out."""
+        self.load_docs()
+        self.show_folder_state()
+        self.pages.removeWidget(self.loading)
+        self.loading.deleteLater()
+        self.loading = None
 
     def show_folder_state(self):
         """The welcome page with document actions off, or the documents."""
@@ -328,6 +367,8 @@ class MarkdownViewer(QMainWindow):
         self._html_style = None
         self.apply_archive_colors()
         self.welcome.apply_colors(self.colors, self.is_dark)
+        if self.loading is not None:
+            self.loading.apply_colors(self.colors, self.is_dark)
         for i in range(self.tabs.count()):
             widget = self.tabs.widget(i)
             if isinstance(widget, DocumentTab):
@@ -656,34 +697,30 @@ class MarkdownViewer(QMainWindow):
         tab bar lists, so a file saved anywhere else would drop out of it at
         the next refresh.
         """
-        docs = os.path.realpath(self.docs_path)
-        suggested = os.path.join(self.docs_path, f"{tab.title}.md")
+        typed = tab.title
+        problem = None
         while True:
-            # A native dialog runs an event loop Qt can't see as modal
+            # Hold off folder refreshes while the name is being typed
             with self.watcher.held():
-                path, _ = QFileDialog.getSaveFileName(
-                    self, "Save document", suggested, "Markdown (*.md)",
-                    options=QFileDialog.Option.DontConfirmOverwrite)
-            if not path:
+                typed = ask_save_name(self, typed, self.colors, self.is_dark, problem)
+            if typed is None:
                 return None
-            name = os.path.basename(path)
+            title = typed.strip()
             # The tab bar lists *.md, so that is the extension it gets
-            if not name.endswith(".md"):
-                name = (name[:-3] if name.lower().endswith(".md") else name) + ".md"
-            suggested = os.path.join(self.docs_path, name)
-            if os.path.realpath(os.path.dirname(path)) != docs:
-                problem = ("Documents can only be saved in the docs folder:\n"
-                           f"{self.docs_path}")
-            elif not name[:-3].strip():
+            if title.lower().endswith(".md"):
+                title = title[:-3].rstrip()
+            name = title + ".md"
+            path = os.path.join(self.docs_path, name)
+            if not title:
                 problem = "Give the document a name."
-            elif os.path.lexists(suggested):
+            elif "/" in title or "\\" in title or title in (".", ".."):
+                problem = "A name can't contain slashes."
+            elif os.path.lexists(path):
                 archived = " (it is archived)" if self.archive_store.is_archived(name) else ""
                 problem = (f"“{name}” already exists in the docs folder{archived}. "
                            "Pick another name.")
             else:
-                break
-            self.message("Can't save there", problem)
-        return suggested
+                return path
 
     def adopt_saved_path(self, tab, path):
         tab.file_path = path

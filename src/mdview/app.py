@@ -52,7 +52,7 @@ def main():
     if docs_path:
         print(f"Loading docs from: {docs_path}")
 
-    viewer = MarkdownViewer(docs_path, missing)
+    viewer = MarkdownViewer(docs_path, missing, load_after_paint=True)
     viewer.show()
 
     sys.exit(app.exec())

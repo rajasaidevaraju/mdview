@@ -1,8 +1,10 @@
 """The first-run screen: asks which folder holds the markdown documents."""
 
 import html
+import os
 
 from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtGui import QIcon
 from PyQt6.QtWidgets import QLabel, QPushButton, QVBoxLayout, QWidget
 
 from .icons import svg_icon, svg_pixmap
@@ -78,3 +80,35 @@ class WelcomePage(QWidget):
             ghost_button_style(colors['accent'], colors['btn_bg'], colors['btn_hover'])
             + "QPushButton { padding: 9px 20px; font-size: 14px; margin-left: 0px; }")
         self.hint.setStyleSheet(f"color: {muted}; font-size: 11px;")
+
+
+class LoadingPage(QWidget):
+    """The window's first frame while the documents load: the app's logo on
+    the theme's background, instead of an empty, half-built tab area."""
+
+    def __init__(self, icon_path, docs_path):
+        super().__init__()
+        layout = QVBoxLayout(self)
+        layout.setSpacing(0)
+        layout.addStretch(3)
+
+        self.icon = QLabel()
+        self.icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.icon.setPixmap(QIcon(icon_path).pixmap(72, 72))
+        layout.addWidget(self.icon)
+        layout.addSpacing(18)
+
+        self.text = QLabel("Loading documents…")
+        self.text.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(self.text)
+        layout.addSpacing(6)
+
+        self.folder = QLabel(os.path.basename(os.path.normpath(docs_path)))
+        self.folder.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(self.folder)
+        layout.addStretch(4)
+
+    def apply_colors(self, colors, is_dark):
+        self.setStyleSheet(f"LoadingPage {{ background-color: {colors['bg_tab_pane']}; }}")
+        self.text.setStyleSheet(f"color: {colors['text_main']}; font-size: 15px;")
+        self.folder.setStyleSheet(f"color: {colors['text_muted']}; font-size: 12px;")

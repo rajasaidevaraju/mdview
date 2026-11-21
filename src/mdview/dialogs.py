@@ -242,11 +242,15 @@ def ask_archive(parent, title, file_path, colors, is_dark,
 
 
 class RenameDialog(QDialog):
-    """Asks for a document's new name; the .md extension is implied."""
+    """Asks for a document's name; the .md extension is implied.
 
-    def __init__(self, parent, title, colors, is_dark, problem=None):
+    Renaming by default; Save passes its own wording for a new document."""
+
+    def __init__(self, parent, title, colors, is_dark, problem=None,
+                 window_title="Rename document", heading=None, action="Rename",
+                 icon_name="edit", hint="The file keeps its .md extension"):
         super().__init__(parent)
-        self.setWindowTitle("Rename document")
+        self.setWindowTitle(window_title)
         self.setModal(True)
         self.setMinimumWidth(470)
         self.name = None
@@ -258,14 +262,14 @@ class RenameDialog(QDialog):
         message_row = QHBoxLayout()
         message_row.setSpacing(16)
         icon = QLabel()
-        icon.setPixmap(svg_pixmap("edit", colors['accent'], 34,
+        icon.setPixmap(svg_pixmap(icon_name, colors['accent'], 34,
                                   self.devicePixelRatioF()))
         icon.setAlignment(Qt.AlignmentFlag.AlignTop)
         message_row.addWidget(icon)
 
         text_column = QVBoxLayout()
         text_column.setSpacing(10)
-        heading = QLabel(f"<b>Rename “{html.escape(title)}”</b>")
+        heading = QLabel(f"<b>{html.escape(heading or f'Rename “{title}”')}</b>")
         heading.setTextFormat(Qt.TextFormat.RichText)
         heading.setStyleSheet(f"color: {colors['text_main']}; font-size: 14px;")
         text_column.addWidget(heading)
@@ -293,7 +297,7 @@ class RenameDialog(QDialog):
 
         buttons = QHBoxLayout()
         buttons.setSpacing(8)
-        hint = QLabel("The file keeps its .md extension")
+        hint = QLabel(hint)
         hint.setStyleSheet(
             f"color: {is_dark and '#9a9a9a' or '#6c757d'}; font-size: 11px;")
         buttons.addWidget(hint)
@@ -309,7 +313,7 @@ class RenameDialog(QDialog):
         cancel.clicked.connect(self.reject)
         buttons.addWidget(cancel)
 
-        confirm = QPushButton(" Rename")
+        confirm = QPushButton(f" {action}")
         confirm.setIcon(svg_icon("check", colors['accent']))
         confirm.setCursor(Qt.CursorShape.PointingHandCursor)
         confirm.setStyleSheet(ghost_button_style(
@@ -333,6 +337,16 @@ def ask_rename(parent, title, colors, is_dark, problem=None, suggested=None):
     if suggested is not None:
         dialog.input.setText(suggested)
         dialog.input.selectAll()
+    dialog.exec()
+    return dialog.name
+
+
+def ask_save_name(parent, title, colors, is_dark, problem=None):
+    """The name for a never-saved document, without .md; None if cancelled."""
+    dialog = RenameDialog(parent, title, colors, is_dark, problem,
+                          window_title="Save document", heading="Save new document",
+                          action="Save", icon_name="save",
+                          hint="Saved in the docs folder as a .md file")
     dialog.exec()
     return dialog.name
 
