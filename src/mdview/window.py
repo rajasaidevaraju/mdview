@@ -3,9 +3,10 @@
 import os
 
 from PyQt6 import sip
-from PyQt6.QtCore import QEvent, QObject, Qt, QSettings, QSize, QTimer
+from PyQt6.QtCore import (QEasingCurve, QEvent, QObject, QPropertyAnimation, Qt,
+                          QSettings, QSize, QTimer)
 from PyQt6.QtGui import QIcon
-from PyQt6.QtWidgets import (QApplication, QFileDialog,
+from PyQt6.QtWidgets import (QApplication, QFileDialog, QGraphicsOpacityEffect,
                              QLabel,
                              QMainWindow, QPushButton, QSizePolicy,
                              QSplitter, QStackedWidget, QTabBar, QTabWidget,
@@ -82,6 +83,7 @@ class MarkdownViewer(QMainWindow):
         # welcome page doesn't wait for Markdown to load
         QTimer.singleShot(0, warm_up)
         self._html_style = None
+        self._theme_cover = None
         # File path -> mtime at which the user was last told it isn't UTF-8,
         # so a re-render (theme change, refresh) doesn't ask all over again
         self._encoding_prompted = {}
@@ -355,6 +357,9 @@ class MarkdownViewer(QMainWindow):
             app.setStyleSheet(tooltip_stylesheet(self.colors, self.is_dark))
 
     def change_theme(self, mode):
+        # Freeze the old look on top while everything restyles underneath,
+        # then crossfade once the preview has re-rendered in the new colours
+        cover = self._cover_for_theme_change()
         self.theme_mode = mode
         self.settings.setValue("theme_mode", mode)
         self.is_dark = effective_dark_mode(self.theme_mode)
@@ -378,6 +383,64 @@ class MarkdownViewer(QMainWindow):
                     # Recolour the close cross for the new palette
                     self.add_close_button(widget)
         self.render_tab(self.tabs.currentIndex(), preserve_scroll=True)
+        self._reveal_theme_change(cover)
+
+    THEME_FADE_MS = 220
+    # Longest the old look is held while a big preview renders off-thread
+    THEME_HOLD_MS = 600
+
+    def _cover_for_theme_change(self):
+        if self._theme_cover is not None:
+            # Switched again mid-fade: keep the cover, restart from its snapshot
+            cover = self._theme_cover
+            cover.fade.stop()
+            cover.effect.setOpacity(1.0)
+            return cover
+        cover = QLabel(self)
+        cover.setPixmap(self.grab())
+        cover.setGeometry(self.rect())
+        cover.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        cover.effect = QGraphicsOpacityEffect(cover)
+        cover.effect.setOpacity(1.0)
+        cover.setGraphicsEffect(cover.effect)
+        cover.fade = QPropertyAnimation(cover.effect, b"opacity", cover)
+        cover.fade.setDuration(self.THEME_FADE_MS)
+        cover.fade.setEndValue(0.0)
+        cover.fade.setEasingCurve(QEasingCurve.Type.InOutQuad)
+        cover.fade.finished.connect(lambda: self._drop_theme_cover(cover))
+        cover.show()
+        cover.raise_()
+        self._theme_cover = cover
+        return cover
+
+    def _reveal_theme_change(self, cover):
+        cover.generation = getattr(cover, "generation", 0) + 1
+        generation = cover.generation
+
+        def start():
+            if (self._theme_cover is cover and cover.generation == generation
+                    and cover.fade.state() != QPropertyAnimation.State.Running):
+                cover.fade.setStartValue(cover.effect.opacity())
+                cover.fade.start()
+
+        tab = self.current_tab()
+        browser = tab.browser if tab is not None and not tab.editing else None
+        if browser is not None and browser.loading:
+            browser.preview_ready.connect(start, Qt.ConnectionType.SingleShotConnection)
+            QTimer.singleShot(self.THEME_HOLD_MS, start)
+        else:
+            # One event-loop turn so the restyled widgets paint under the cover
+            QTimer.singleShot(0, start)
+
+    def _drop_theme_cover(self, cover):
+        if self._theme_cover is cover:
+            self._theme_cover = None
+        cover.deleteLater()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self._theme_cover is not None:
+            self._theme_cover.setGeometry(self.rect())
 
     def save_tab_order(self):
         if self._arranging:
@@ -466,8 +529,32 @@ class MarkdownViewer(QMainWindow):
                     except OSError:
                         pass
                 browser.rendered = False
+                self.sync_editor(browser)
                 if i == self.tabs.currentIndex():
                     self.render_tab(i, preserve_scroll=True)
+
+    def sync_editor(self, tab):
+        """Show what another program wrote to an open, unedited editor.
+
+        An editor with unsaved edits is left alone: saving it runs into the
+        conflict check, which lets the user decide.
+        """
+        if not tab.editing or tab.is_dirty() or tab.file_path is None:
+            return
+        try:
+            if disk_version(tab.file_path) == tab.editor_version:
+                return
+        except OSError:
+            return
+        editor = tab.editor
+        position = editor.textCursor().position()
+        scroll = editor.verticalScrollBar().value()
+        if not self.reload_editor(tab):
+            return
+        cursor = editor.textCursor()
+        cursor.setPosition(min(position, editor.document().characterCount() - 1))
+        editor.setTextCursor(cursor)
+        editor.verticalScrollBar().setValue(scroll)
 
     def load_docs(self, rerender=False):
         """Bring the tab bar in line with the docs folder.
@@ -517,6 +604,9 @@ class MarkdownViewer(QMainWindow):
                 elif rerender or (tab.rendered and self.changed_on_disk(tab)):
                     # Rendering is lazy: only the visible tab pays for this now
                     tab.rendered = False
+                if tab.editing:
+                    # render_tab skips editing tabs, so bring the editor up to date
+                    self.sync_editor(tab)
                 order.append(tab)
             # Never-saved documents keep their place after the folder's
             order += [tab for tab in self.document_tabs() if tab.file_path is None]
@@ -741,6 +831,16 @@ class MarkdownViewer(QMainWindow):
     def current_tab(self):
         tab = self.tabs.currentWidget()
         return tab if isinstance(tab, DocumentTab) else None
+
+    def zoom_in(self):
+        tab = self.current_tab()
+        if tab is not None:
+            tab.zoom(1)
+
+    def zoom_out(self):
+        tab = self.current_tab()
+        if tab is not None:
+            tab.zoom(-1)
 
     def toggle_edit_mode(self):
         tab = self.current_tab()

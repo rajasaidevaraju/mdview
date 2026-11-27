@@ -658,6 +658,6 @@ DARK_SYNTAX = {
     'keyword_op': '#569cd6', 'whitespace': '#3c3c3c', 'escape': '#d7ba7d',
     'interpolation': '#569cd6', 'regex': '#d16969', 'symbol': '#4fc1ff',
     'builtin_pseudo': '#569cd6', 'hll': '#2a2d2e', 'error': '#f14c4c',
-    'deleted_bg': '#6e2a2a', 'inserted_bg': '#2f5a2f', 'heading': '#569cd6',
-    'subheading': '#569cd6', 'traceback': '#f14c4c', 'prompt': '#9d9d9d', 'output': '#9d9d9d',
+    'deleted_bg': '#6e2a2a', 'inserted_bg': '#2f5a2f', 'heading': '#7fb4e6',
+    'subheading': '#7fb4e6', 'traceback': '#f14c4c', 'prompt': '#9d9d9d', 'output': '#9d9d9d',
 }

@@ -35,8 +35,8 @@ def theme_colors(is_dark):
             'btn_bg': '#313131', 'btn_hover': '#3c3c3c',
             'text_disabled': '#6e6e6e',
             'text_muted': '#9d9d9d', 'heading': '#ffffff', 'divider': '#2b2b2b',
-            # Dark+ blues: markup heading, constant, variable
-            'h1': '#569cd6', 'h2': '#4fc1ff', 'h3': '#9cdcfe',
+            # Dark+ blues (markup heading, constant, variable), lightened a touch
+            'h1': '#7fb4e6', 'h2': '#7dd0ff', 'h3': '#b6e5fe',
             'code_text': '#ce9178', 'quote_text': '#9d9d9d',
             'table_border': '#3c3c3c', 'table_header_text': '#cccccc',
             'tab_hover_bg': '#2a2d2e', 'scrollbar': '#424242', 'scrollbar_hover': '#4f4f4f',

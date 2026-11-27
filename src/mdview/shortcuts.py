@@ -46,12 +46,16 @@ SHORTCUTS = [
     ("Archive", (DRAWER_SHORTCUT,), "Show or hide the archive", "toggle_archive"),
     ("Archive", ("Enter",), "Unarchive the selected document (in the list)", None),
 
+    # Ctrl+= is the same key as Ctrl++ without Shift on most layouts
+    ("View", ("Ctrl++", "Ctrl+="), "Zoom in", "zoom_in"),
+    ("View", ("Ctrl+-",), "Zoom out", "zoom_out"),
+
     ("App", (SHORTCUTS_SHORTCUT,), "Keyboard shortcuts", "show_shortcuts"),
     ("App", ("Ctrl+Q",), "Quit", "close"),
 ]
 
 # Where each group sits in the panel's two columns
-COLUMNS = (("Documents", "Editing", "App"), ("Find", "Archive"))
+COLUMNS = (("Documents", "Editing", "App"), ("Find", "View", "Archive"))
 
 
 # Shortcuts that work before a docs folder has been chosen
@@ -86,8 +90,12 @@ def _keycaps(sequence, colors):
     """One key sequence drawn as caps: Ctrl+Shift+A becomes three."""
     row = QHBoxLayout()
     row.setSpacing(3)
-    # A lone "+" would split into nothing; no shortcut here uses it
-    for key in sequence.split("+"):
+    # A "+" key ("Ctrl++") would split into nothing, so peel it off first
+    if sequence.endswith("++"):
+        keys = sequence[:-2].split("+") + ["+"]
+    else:
+        keys = sequence.split("+")
+    for key in keys:
         cap = QLabel(key)
         cap.setStyleSheet(
             f"QLabel {{ background-color: {colors['btn_bg']}; color: {colors['text_main']};"

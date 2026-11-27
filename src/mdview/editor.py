@@ -5,6 +5,7 @@ from PyQt6.QtGui import QFont, QKeySequence, QTextCursor
 from PyQt6.QtWidgets import QFrame, QPlainTextEdit
 
 from .fonts import EDITOR_POINT_SIZE, mono_family
+from .zoom import WheelZoom, clamp_points
 
 INDENT = "    "
 
@@ -36,6 +37,7 @@ class MarkdownEditor(QPlainTextEdit):
         self._set_font(font)
         self.document().setDocumentMargin(18)
         self.verticalScrollBar().setCursor(Qt.CursorShape.PointingHandCursor)
+        self._wheel_zoom = WheelZoom(self, self.zoom_by)
 
     def _set_font(self, font):
         self.setFont(font)
@@ -46,13 +48,13 @@ class MarkdownEditor(QPlainTextEdit):
         return self.font().pointSizeF() - EDITOR_POINT_SIZE
 
     def set_zoom_offset(self, offset):
-        points = EDITOR_POINT_SIZE + offset
-        if points > 0 and points != self.font().pointSizeF():
+        points = clamp_points(EDITOR_POINT_SIZE + offset)
+        if points != self.font().pointSizeF():
             font = self.font()
             font.setPointSizeF(points)
             self._set_font(font)
 
-    def _zoom_by(self, steps):
+    def zoom_by(self, steps):
         before = self.zoom_offset()
         self.set_zoom_offset(before + steps)
         if self.zoom_offset() != before:
@@ -61,19 +63,17 @@ class MarkdownEditor(QPlainTextEdit):
     def wheelEvent(self, event):
         # Qt only zooms read-only text on Ctrl+wheel; match the preview
         if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
-            delta = event.angleDelta().y()
-            if delta:
-                self._zoom_by(1 if delta > 0 else -1)
+            self._wheel_zoom.add(event)
             event.accept()
             return
         super().wheelEvent(event)
 
     def keyPressEvent(self, event):
         if event.matches(QKeySequence.StandardKey.ZoomIn):
-            self._zoom_by(1)
+            self.zoom_by(1)
             return
         if event.matches(QKeySequence.StandardKey.ZoomOut):
-            self._zoom_by(-1)
+            self.zoom_by(-1)
             return
 
         cursor = self.textCursor()

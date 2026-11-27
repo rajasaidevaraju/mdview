@@ -142,6 +142,13 @@ class DocumentTab(QWidget):
         self.editing = editing
         self.stack.setCurrentWidget(self.ensure_editor() if editing else self.ensure_browser())
 
+    def zoom(self, steps):
+        """Zoom whichever view is showing; the other follows it."""
+        if self.editing:
+            self.editor.zoom_by(steps)
+        else:
+            self.ensure_browser().zoomIn(steps)
+
     def _editor_zoomed(self):
         offset = self.editor.zoom_offset()
         if self.browser is not None:

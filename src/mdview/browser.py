@@ -14,6 +14,7 @@ from .fonts import MONO_FALLBACK, mono_family
 from .paths import MEDIA_DIR
 from .render import convert_markdown, preview_worker
 from .toast import show_toast
+from .zoom import WheelZoom, clamp_points
 
 # A link whose target uses this scheme copies the rest of the target instead
 # of navigating, so a document can show one string and copy another:
@@ -62,6 +63,7 @@ class MarkdownBrowser(QTextBrowser):
         self._settings = settings
         self._base_points = None
         self._zoom_path = None
+        self._wheel_zoom = WheelZoom(self, self._zoom_steps)
         self.rendered = False
         self.mtime = None
         self._pending = None
@@ -193,10 +195,14 @@ class MarkdownBrowser(QTextBrowser):
         if (event.matches(QKeySequence.StandardKey.SelectAll)
                 or event.matches(QKeySequence.StandardKey.MoveToEndOfDocument)):
             self.finish_loading()
-        previous_size = self.font().pointSizeF()
+        # Qt's built-in zoom keys call the C++ zoomIn, bypassing the limits
+        if event.matches(QKeySequence.StandardKey.ZoomIn):
+            self._zoom_steps(1)
+            return
+        if event.matches(QKeySequence.StandardKey.ZoomOut):
+            self._zoom_steps(-1)
+            return
         super().keyPressEvent(event)
-        if self.font().pointSizeF() != previous_size:
-            self.remember_zoom()
 
     def _restore_zoom(self):
         if self._settings is None:
@@ -210,8 +216,8 @@ class MarkdownBrowser(QTextBrowser):
 
     def _apply_zoom(self, offset):
         current = self.font()
-        points = self._base_points + offset
-        if points > 0 and points != current.pointSizeF():
+        points = clamp_points(self._base_points + offset)
+        if points != current.pointSizeF():
             current.setPointSizeF(points)
             self.setFont(current)
 
@@ -237,12 +243,13 @@ class MarkdownBrowser(QTextBrowser):
                 self._settings.remove(key)
 
     def zoomIn(self, steps=1):
-        super().zoomIn(steps)
-        self.remember_zoom()
+        self._zoom_steps(steps)
 
     def zoomOut(self, steps=1):
-        super().zoomOut(steps)
-        self.remember_zoom()
+        self._zoom_steps(-steps)
+
+    def _zoom_steps(self, steps):
+        self.set_zoom_offset(self.zoom_offset() + steps)
 
     def setHtml(self, html):
         self._cancel_loading()
@@ -299,10 +306,13 @@ class MarkdownBrowser(QTextBrowser):
     def wheelEvent(self, event):
         # The text moves out from under a stationary pointer
         self._clear_hover()
-        previous_size = self.font().pointSizeF()
+        if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            # Qt's own Ctrl+wheel zoom re-lays out the document on every
+            # event, which a touchpad sends dozens of per swipe
+            self._wheel_zoom.add(event)
+            event.accept()
+            return
         super().wheelEvent(event)
-        if self.font().pointSizeF() != previous_size:
-            self.remember_zoom()
 
     def _show_copy_hint(self, target, global_pos):
         """Spell out what a copy link will copy; its label doesn't say."""

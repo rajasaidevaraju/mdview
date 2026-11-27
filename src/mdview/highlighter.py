@@ -28,7 +28,7 @@ class MarkdownHighlighter(QSyntaxHighlighter):
 
         colors = theme_colors(is_dark)
         # VS Code Dark+ / Light+ markdown token colours
-        heading = is_dark and '#569cd6' or '#800000'
+        heading = is_dark and '#7fb4e6' or '#800000'
         code = is_dark and '#ce9178' or '#a31515'
         link = is_dark and '#4daafc' or '#005fb8'
         quote = is_dark and '#6a9955' or '#008000'

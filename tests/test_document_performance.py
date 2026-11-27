@@ -10,7 +10,7 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PyQt6.QtCore import QSettings, QTimer
-from PyQt6.QtTest import QSignalSpy
+from PyQt6.QtTest import QSignalSpy, QTest
 from PyQt6.QtGui import QTextCursor
 from PyQt6.QtWidgets import QApplication
 
@@ -45,6 +45,21 @@ class DocumentPerformanceTests(unittest.TestCase):
         with patch.object(store, "names", wraps=store.names) as names:
             self.assertEqual(self.window.list_docs()[0], ["a.md", "b.md"])
             names.assert_called_once()
+
+    def test_ctrl_plus_and_minus_zoom_both_views(self):
+        from PyQt6.QtCore import Qt
+        self.window.show()
+        QTest.qWaitForWindowExposed(self.window)
+        tab = self.window.current_tab()
+        ctrl = Qt.KeyboardModifier.ControlModifier
+        QTest.keyClick(self.window, Qt.Key.Key_Equal, ctrl)
+        QTest.keyClick(self.window, Qt.Key.Key_Plus, ctrl)
+        self.assertEqual(tab.browser.zoom_offset(), 2)
+        self.window.toggle_edit_mode()
+        self.assertEqual(tab.editor.zoom_offset(), 2)
+        QTest.keyClick(self.window, Qt.Key.Key_Minus, ctrl)
+        self.assertEqual(tab.editor.zoom_offset(), 1)
+        self.assertEqual(tab.browser.zoom_offset(), 1)
 
     def test_restoring_saved_text_and_undo(self):
         self.window.toggle_edit_mode()
@@ -216,11 +231,15 @@ class DocumentPerformanceTests(unittest.TestCase):
         from PyQt6.QtCore import QPoint, QPointF, Qt
         from PyQt6.QtGui import QWheelEvent
 
+        from mdview.zoom import APPLY_INTERVAL_MS
+
         def ctrl_wheel(widget, delta):
             QApplication.sendEvent(widget, QWheelEvent(
                 QPointF(4, 4), QPointF(4, 4), QPoint(), QPoint(0, delta),
                 Qt.MouseButton.NoButton, Qt.KeyboardModifier.ControlModifier,
                 Qt.ScrollPhase.ScrollUpdate, False))
+            # Wheel zoom is applied at most once per interval
+            QTest.qWait(APPLY_INTERVAL_MS + 20)
 
         tab = self.window.current_tab()
         browser = tab.browser
