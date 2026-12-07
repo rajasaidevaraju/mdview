@@ -31,6 +31,7 @@ from .shortcuts import (ARCHIVE_SHORTCUT, DRAWER_SHORTCUT, RENAME_SHORTCUT,
                         SHORTCUTS_SHORTCUT, register_shortcuts, show_shortcuts)
 from .styles import (app_stylesheet,
                      markdown_css, tooltip_stylesheet)
+from .tab_strip import ScrollingTabBar, TabOverflowControls
 from .terminal import open_terminal
 from .textfiles import (DocumentChangedError, NotUtf8Error, convert_to_utf8, disk_version,
                         read_text, read_versioned_text, write_atomic)
@@ -67,17 +68,26 @@ class AfterFirstPaint(QObject):
 
 
 class MarkdownViewer(QMainWindow):
-    def __init__(self, docs_path=None, missing=None, load_after_paint=False):
+    def __init__(self, docs_path=None, missing=None, load_after_paint=False,
+                 single_file=None):
         """Open `docs_path`, or with None, a welcome page that asks for a
         folder. `missing` is a remembered folder that has since gone.
+
+        With `single_file`, open just that document: no tab bar, archive or
+        folder actions, and nothing about the docs folder is remembered.
 
         With `load_after_paint`, the documents are loaded once the window is
         on screen, so it appears without waiting for the first render."""
         super().__init__()
+        self.single_file = os.path.abspath(single_file) if single_file else None
+        if self.single_file:
+            docs_path = os.path.dirname(self.single_file)
+            missing = None
         self.docs_path = docs_path
         # The terminal opens in the docs folder
         self.project_path = docs_path
-        self.archive_store = ArchiveStore(docs_path)
+        # A lone file's folder is not a docs folder: its archive is not ours
+        self.archive_store = ArchiveStore(None if self.single_file else docs_path)
 
         # Once the event loop runs, i.e. after the window is shown, so the
         # welcome page doesn't wait for Markdown to load
@@ -98,7 +108,7 @@ class MarkdownViewer(QMainWindow):
         self.apply_theme_colors()
         
         self.icon_path = os.path.join(PROJECT_ROOT, "logo.svg")
-        self.setWindowTitle("Markdown Viewer")
+        self.update_window_title()
         self.setWindowIcon(QIcon(self.icon_path))
         self.resize(1100, 800)
 
@@ -126,7 +136,7 @@ class MarkdownViewer(QMainWindow):
         self.new_btn.setToolTip("New document (Ctrl+N)")
         self.new_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.new_btn.clicked.connect(self.new_document)
-        self.toolbar.addWidget(self.new_btn)
+        self.new_action = self.toolbar.addWidget(self.new_btn)
 
         self.edit_btn = QPushButton(" Edit")
         self.edit_btn.setToolTip("Edit this file (Ctrl+E)")
@@ -144,9 +154,9 @@ class MarkdownViewer(QMainWindow):
         self.archive_btn = QPushButton(" Archive")
         self.archive_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.archive_btn.clicked.connect(lambda: self.archive_current(confirm=True))
-        self.toolbar.addWidget(self.archive_btn)
+        self.archive_action = self.toolbar.addWidget(self.archive_btn)
 
-        self.toolbar.addSeparator()
+        self.archive_separator = self.toolbar.addSeparator()
 
         self.refresh_btn = QPushButton(" Refresh")
         self.refresh_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -163,7 +173,7 @@ class MarkdownViewer(QMainWindow):
         self.folder_btn = QPushButton(" Folder")
         self.folder_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.folder_btn.clicked.connect(self.choose_folder)
-        self.toolbar.addWidget(self.folder_btn)
+        self.folder_action = self.toolbar.addWidget(self.folder_btn)
 
         # Search Bar (Ctrl+F)
         self.search_bar = SearchBar(self.current_view)
@@ -172,6 +182,11 @@ class MarkdownViewer(QMainWindow):
 
         # Tabs
         self.tabs = QTabWidget()
+        # Must be in place before any tab is added
+        self.tabs.setTabBar(ScrollingTabBar())
+        self.tab_overflow = TabOverflowControls(self.tabs, self.tabs.tabBar())
+        self.tabs.setCornerWidget(self.tab_overflow, Qt.Corner.TopRightCorner)
+        self.tab_overflow.apply_colors(self.colors)
         self.tabs.setDocumentMode(False)
         self.tabs.setTabsClosable(False)
         self.tabs.setMovable(True)
@@ -225,6 +240,9 @@ class MarkdownViewer(QMainWindow):
         self.theme_combo.currentTextChanged.connect(self.change_theme)
         self.toolbar.addWidget(self.theme_combo)
 
+        if self.single_file:
+            self.enter_single_file_mode()
+
         self.style_theme_combo()
         self.style_toolbar_buttons()
         self.apply_qss()
@@ -253,6 +271,23 @@ class MarkdownViewer(QMainWindow):
         self.loading.deleteLater()
         self.loading = None
 
+    def enter_single_file_mode(self):
+        """One document on its own: hide everything that is about a folder."""
+        self.tabs.tabBar().hide()
+        self.tab_overflow.hide()
+        self.archive_strip.hide()
+        for action in (self.new_action, self.archive_action,
+                       self.archive_separator, self.folder_action):
+            action.setVisible(False)
+        self.refresh_btn.setToolTip("Reload the document from disk")
+
+    def update_window_title(self, dirty=False):
+        if self.single_file:
+            name = os.path.basename(self.single_file)
+            self.setWindowTitle(f"{'• ' if dirty else ''}{name} — Markdown Viewer")
+        else:
+            self.setWindowTitle("Markdown Viewer")
+
     def show_folder_state(self):
         """The welcome page with document actions off, or the documents."""
         has_folder = bool(self.docs_path)
@@ -270,6 +305,8 @@ class MarkdownViewer(QMainWindow):
 
     def choose_folder(self):
         """Ask for a docs folder, remember it, and open it."""
+        if self.single_file:
+            return
         start = self.docs_path or self.settings.value("docs_path") \
             or os.path.expanduser("~/Documents")
         while start and not os.path.isdir(start):
@@ -368,6 +405,7 @@ class MarkdownViewer(QMainWindow):
         self.style_toolbar_buttons()
         self.style_theme_combo()
         self.search_bar.apply_colors(self.colors, self.is_dark)
+        self.tab_overflow.apply_colors(self.colors)
         # Invalidate cached CSS and mark tabs for lazy re-render
         self._html_style = None
         self.apply_archive_colors()
@@ -443,7 +481,7 @@ class MarkdownViewer(QMainWindow):
             self._theme_cover.setGeometry(self.rect())
 
     def save_tab_order(self):
-        if self._arranging:
+        if self._arranging or self.single_file:
             # load_docs putting tabs into the saved order, not the user
             return
         order = []
@@ -456,7 +494,7 @@ class MarkdownViewer(QMainWindow):
         self.settings.setValue("tab_order", order)
 
     def save_last_tab(self, index):
-        if index >= 0:
+        if index >= 0 and not self.single_file:
             self.settings.setValue("last_tab", self.tab_title(index))
 
     def tab_title(self, index):
@@ -492,12 +530,17 @@ class MarkdownViewer(QMainWindow):
             self.archive_store.load()
             self.update_archive_ui()
             archived = self.archive_store.names()
-            try:
-                current = {os.path.join(self.docs_path, f)
-                           for f in os.listdir(self.docs_path)
-                           if f.endswith(".md") and f not in archived}
-            except OSError:
-                current = set()
+            if self.single_file:
+                # Only the one file counts, whatever else lands in its folder
+                current = ({self.single_file} if os.path.isfile(self.single_file)
+                           else set())
+            else:
+                try:
+                    current = {os.path.join(self.docs_path, f)
+                               for f in os.listdir(self.docs_path)
+                               if f.endswith(".md") and f not in archived}
+                except OSError:
+                    current = set()
             open_files = {tab.file_path for tab in self.document_tabs()
                           if tab.file_path is not None}
             if current != open_files:
@@ -642,6 +685,10 @@ class MarkdownViewer(QMainWindow):
 
     def list_docs(self):
         """The documents to show, in tab order, and why there are none if so."""
+        if self.single_file:
+            if os.path.isfile(self.single_file):
+                return [os.path.basename(self.single_file)], None
+            return [], f"File not found: {self.single_file}"
         if not os.path.isdir(self.docs_path):
             return [], (f"Not a folder: {self.docs_path}\n\nOpen the folder that "
                         "holds the documents, not a single file."
@@ -763,6 +810,8 @@ class MarkdownViewer(QMainWindow):
 
     def new_document(self):
         """Open an empty, unsaved document; Save asks where to put it."""
+        if self.single_file:
+            return
         title = self.unique_untitled()
         index = self.add_tab(title, None)
         tab = self.tabs.widget(index)
@@ -993,6 +1042,8 @@ class MarkdownViewer(QMainWindow):
         index = self.tabs.indexOf(tab)
         if index >= 0:
             self.tabs.setTabText(index, tab.title + (" •" if dirty else ""))
+        if self.single_file:
+            self.update_window_title(dirty)
         if tab is self.current_tab():
             self.update_edit_ui()
 
@@ -1049,12 +1100,16 @@ class MarkdownViewer(QMainWindow):
                 f"the docs folder. {ARCHIVE_SHORTCUT} archives without asking.")
 
     def toggle_archive(self):
+        if self.single_file:
+            return
         if self.archive_drawer.isVisible():
             self.hide_archive()
         else:
             self.show_archive()
 
     def show_archive(self):
+        if self.single_file:
+            return
         # Show first, then fill: the preview only scrolls itself to the top
         # once it has a real size to lay the document out in
         self.archive_drawer.show()
@@ -1128,7 +1183,7 @@ class MarkdownViewer(QMainWindow):
 
     def rename_current(self):
         tab = self.current_tab()
-        if tab is not None:
+        if tab is not None and not self.single_file:
             self.rename_tab(tab)
 
     def rename_tab(self, tab):
@@ -1226,12 +1281,13 @@ class MarkdownViewer(QMainWindow):
     def archive_current(self, confirm=False):
         """Archive the document in front.
 
+        Not in single-file mode, which has no archive.
         Clicking asks first — the button acts on whichever tab happens to be
         open, so the dialog is where you find out which one that is. The
         shortcut is the deliberate path and archives straight away.
         """
         tab = self.current_tab()
-        if tab is None:
+        if tab is None or self.single_file:
             return
         if tab.file_path is None:
             self.message(

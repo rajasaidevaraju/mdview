@@ -1,8 +1,8 @@
 """The raw-markdown editor: indentation and wrap-the-selection typing."""
 
-from PyQt6.QtCore import Qt, pyqtSignal
-from PyQt6.QtGui import QFont, QKeySequence, QTextCursor
-from PyQt6.QtWidgets import QFrame, QPlainTextEdit
+from PyQt6.QtCore import QRect, QSize, Qt, pyqtSignal
+from PyQt6.QtGui import QColor, QFont, QKeySequence, QPainter, QTextCursor
+from PyQt6.QtWidgets import QFrame, QPlainTextEdit, QWidget
 
 from .fonts import EDITOR_POINT_SIZE, mono_family
 from .zoom import WheelZoom, clamp_points
@@ -24,6 +24,24 @@ PAIRS = {
 }
 
 
+# Space either side of the numbers in the line-number gutter
+GUTTER_PADDING = 12
+
+
+class LineNumberArea(QWidget):
+    """The gutter left of the editor text; the editor does the painting."""
+
+    def __init__(self, editor):
+        super().__init__(editor)
+        self._editor = editor
+
+    def sizeHint(self):
+        return QSize(self._editor.line_number_width(), 0)
+
+    def paintEvent(self, event):
+        self._editor.paint_line_numbers(event)
+
+
 class MarkdownEditor(QPlainTextEdit):
     # Emitted when the user zooms here, so the rendered view can follow
     zoom_changed = pyqtSignal()
@@ -39,9 +57,75 @@ class MarkdownEditor(QPlainTextEdit):
         self.verticalScrollBar().setCursor(Qt.CursorShape.PointingHandCursor)
         self._wheel_zoom = WheelZoom(self, self.zoom_by)
 
+        self._gutter_bg = QColor('#ffffff')
+        self._gutter_fg = QColor('#6e7681')
+        self._gutter_current = QColor('#1f1f1f')
+        self._line_numbers = LineNumberArea(self)
+        self._line_numbers.setFont(self.font())
+        self.blockCountChanged.connect(self._update_line_number_width)
+        self.updateRequest.connect(self._update_line_numbers)
+        self.cursorPositionChanged.connect(self._line_numbers.update)
+        self._update_line_number_width()
+
     def _set_font(self, font):
         self.setFont(font)
         self.setTabStopDistance(self.fontMetrics().horizontalAdvance(' ') * len(INDENT))
+        if hasattr(self, '_line_numbers'):
+            self._line_numbers.setFont(font)
+            self._update_line_number_width()
+
+    # -- Line-number gutter --------------------------------------------------
+
+    def set_gutter_colors(self, background, number, current):
+        self._gutter_bg = QColor(background)
+        self._gutter_fg = QColor(number)
+        self._gutter_current = QColor(current)
+        self._line_numbers.update()
+
+    def line_number_width(self):
+        digits = max(3, len(str(max(1, self.blockCount()))))
+        return self.fontMetrics().horizontalAdvance('9') * digits + GUTTER_PADDING * 2
+
+    def _update_line_number_width(self, _count=0):
+        self.setViewportMargins(self.line_number_width(), 0, 0, 0)
+        self._place_line_numbers()
+
+    def _update_line_numbers(self, rect, dy):
+        if dy:
+            self._line_numbers.scroll(0, dy)
+        else:
+            self._line_numbers.update(0, rect.y(), self._line_numbers.width(), rect.height())
+
+    def _place_line_numbers(self):
+        cr = self.contentsRect()
+        self._line_numbers.setGeometry(
+            QRect(cr.left(), cr.top(), self.line_number_width(), cr.height()))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._place_line_numbers()
+
+    def paint_line_numbers(self, event):
+        painter = QPainter(self._line_numbers)
+        painter.fillRect(event.rect(), self._gutter_bg)
+        painter.setFont(self.font())
+        current = self.textCursor().blockNumber()
+        width = self._line_numbers.width() - GUTTER_PADDING
+        height = self.fontMetrics().height()
+
+        block = self.firstVisibleBlock()
+        top = round(self.blockBoundingGeometry(block).translated(self.contentOffset()).top())
+        bottom = top + round(self.blockBoundingRect(block).height())
+        # Only the blocks inside the repainted strip
+        while block.isValid() and top <= event.rect().bottom():
+            if block.isVisible() and bottom >= event.rect().top():
+                number = block.blockNumber()
+                painter.setPen(self._gutter_current if number == current else self._gutter_fg)
+                painter.drawText(0, top, width, height,
+                                 Qt.AlignmentFlag.AlignRight, str(number + 1))
+            block = block.next()
+            top = bottom
+            bottom = top + round(self.blockBoundingRect(block).height())
 
     def zoom_offset(self):
         """Points above (or below) the default size, shared with the preview."""

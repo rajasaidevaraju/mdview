@@ -282,6 +282,15 @@ def app_stylesheet(colors, is_dark):
         QTabBar::tab:first {{
             margin-left: 8px;
         }}
+        /* Qt's own arrow buttons stay as the scrolling engine but take no
+           room: tab_strip draws the overflow controls instead */
+        QTabBar::scroller {{
+            width: 0px;
+        }}
+        QTabBar::tear {{
+            width: 0px;
+            image: none;
+        }}
 
         /* Context Menu & Selection */
         /* Drawn like the theme dropdown: a rounded panel of rounded rows */
@@ -499,16 +508,28 @@ def markdown_css(colors, is_dark):
         p, li, strong, b, ul, ol, span {{
             color: {colors['html_text']};
         }}
+        ul > li, ol > li {{
+            margin-top: 5px;
+            line-height: 120%;
+        }}
+        ul ul {{ list-style-type: circle; }}
+        ul ul ul {{ list-style-type: square; }}
+        /* Numbered lists step through 1) → a) → i) as they nest, the way
+           bullets step through disc → circle → square */
+        ol {{ -qt-list-number-suffix: ")"; }}
+        ol ol {{ list-style-type: lower-alpha; }}
+        ol ol ol {{ list-style-type: lower-roman; }}
         pre {{ 
             background: {colors['pre_bg']}; 
-            padding: 20px; 
-            border-radius: 8px; 
-            overflow-x: auto; 
+            padding: 20px;
+            /* Qt's rich text can't scroll a block sideways, so long lines
+               wrap inside the box instead of running past it */
+            white-space: pre-wrap;
             border: 1px solid {colors['pre_border']};
             font-family: {mono_stack()};
         }}
         code {{ 
-            background: {colors['code_bg']}; 
+            background: {colors['inline_code_bg']};
             padding: 3px 6px; 
             border-radius: 4px; 
             font-family: {mono_stack()};
@@ -520,6 +541,10 @@ def markdown_css(colors, is_dark):
             background: transparent;
             padding: 0px;
             color: {colors['html_text']};
+            /* No visible effect: marks every character of a fenced block,
+               highlighted spans included, so click-to-copy can skip it
+               (pre-wrap blocks no longer report nonBreakableLines) */
+            letter-spacing: 0px;
         }}
         h1, h2, h3, h4, h5, h6 {{ 
             color: {colors['heading']}; 

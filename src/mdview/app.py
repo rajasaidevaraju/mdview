@@ -1,4 +1,4 @@
-"""Application entry point: finds the docs folder and opens the window."""
+"""Application entry point: opens the given files, or the docs folder."""
 
 import os
 import sys
@@ -40,6 +40,15 @@ def main():
     # widgets on the old one
     load_fonts()
     app.setFont(QFont(ui_family(), UI_POINT_SIZE))
+
+    # Files given on the command line (say, a .md double-clicked in the file
+    # manager) each open on their own, without tabs
+    files = [os.path.abspath(a) for a in sys.argv[1:] if os.path.isfile(a)]
+    if files:
+        viewers = [MarkdownViewer(single_file=f, load_after_paint=True) for f in files]
+        for viewer in viewers:
+            viewer.show()
+        sys.exit(app.exec())
 
     # A folder given on the command line is used for this run only;
     # otherwise the one picked earlier, or none yet: the window then shows a

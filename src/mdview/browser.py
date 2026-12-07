@@ -4,9 +4,9 @@ import os
 from urllib.parse import quote
 
 from PyQt6.QtCore import QEvent, QObject, pyqtSignal, QRect, QRectF, Qt, QTimer, QUrl
-from PyQt6.QtGui import (QColor, QDesktopServices, QIcon, QKeySequence, QPainter,
+from PyQt6.QtGui import (QBrush, QColor, QDesktopServices, QIcon, QKeySequence, QPainter,
                          QPainterPath, QPen, QTextCursor, QTextDocument,
-                         QTextTable)
+                         QTextFormat, QTextTable)
 from PyQt6.QtWidgets import QApplication, QTextBrowser, QToolTip
 
 from .context_menu import ContextMenu
@@ -77,6 +77,7 @@ class MarkdownBrowser(QTextBrowser):
         self._press_pos = None
         self._hover_frag = None
         self.code_hover_color = "#007acc"
+        self.marker_color = None
         self.table_colors = None
         self._table_rects = None
         # (key, rects) for the last span measured: the hovered chip is
@@ -258,6 +259,7 @@ class MarkdownBrowser(QTextBrowser):
         self._span_cache = None
         self._restore_zoom()
         super().setHtml(html)
+        self._color_list_markers()
 
     def contextMenuEvent(self, event):
         self.finish_loading()
@@ -334,6 +336,30 @@ class MarkdownBrowser(QTextBrowser):
         self.code_hover_color = color
         # Drop any highlight drawn in the old theme's colour
         self._set_code_highlight(None)
+
+    def apply_marker_color(self, color):
+        """The colour list bullets and numbers are drawn in."""
+        self.marker_color = QColor(color)
+        self._color_list_markers()
+
+    def _color_list_markers(self):
+        # Qt draws a list item's bullet or number in the block's char format,
+        # which the item's text does not use: colouring it tints the marker
+        # alone. CSS can't reach it, as there is no ::marker in Qt rich text.
+        if self.marker_color is None:
+            return
+        brush = QBrush(self.marker_color)
+        cursor = QTextCursor(self.document())
+        cursor.beginEditBlock()
+        block = self.document().begin()
+        while block.isValid():
+            if block.textList() is not None:
+                fmt = block.charFormat()
+                fmt.setForeground(brush)
+                cursor.setPosition(block.position())
+                cursor.setBlockCharFormat(fmt)
+            block = block.next()
+        cursor.endEditBlock()
 
     def apply_table_colors(self, background, border):
         """The page colour and outline the rounded table corners are drawn in."""
@@ -514,15 +540,15 @@ class MarkdownBrowser(QTextBrowser):
     def _fragment_target_at(self, pos):
         cursor = self.cursorForPosition(pos)
         block = cursor.block()
-        # <pre> blocks (fenced code) render with non-breakable lines —
-        # only inline code inside normal paragraphs should click-copy
-        if block.blockFormat().nonBreakableLines():
-            return None
         it = block.begin()
         while not it.atEnd():
             frag = it.fragment()
             if frag.contains(cursor.position()) or frag.contains(cursor.position() - 1):
                 fmt = frag.charFormat()
+                # Fenced code carries the letter-spacing marker set on
+                # `pre code` in markdown_css — only inline code should copy
+                if fmt.hasProperty(QTextFormat.Property.FontLetterSpacing):
+                    return None
                 if fmt.isAnchor():
                     href = fmt.anchorHref()
                     if href.startswith(COPY_SCHEME):
