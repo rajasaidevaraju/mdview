@@ -75,6 +75,7 @@ class DocumentTab(QWidget):
     def _style_browser(self):
         self.browser.apply_hover_colors(self.colors['accent'])
         self.browser.apply_marker_color(self.colors['accent'])
+        self.browser.apply_heading_colors(self.colors['table_border'], self.colors['table_border'])
         self.browser.apply_table_colors(self.colors['html_bg'], table_border_color(self.is_dark))
         self.browser.setStyleSheet(
             f"QTextBrowser {{ background-color: {self.colors['html_bg']}; border: none; }}")

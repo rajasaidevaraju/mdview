@@ -50,6 +50,18 @@ HOVER_RADIUS = 5
 TABLE_RADIUS = 8
 TABLE_BORDER = 2
 
+# Qt's rich text ignores the body's padding, max-width and auto margins, so
+# the reading column is made from viewport margins: at least GUTTER on each
+# side, and no wider than COLUMN_WIDTH (scaled with the zoom) in a wide window
+COLUMN_WIDTH = 900
+GUTTER = 40
+# The space above the first line and below the last
+DOCUMENT_MARGIN = 24
+
+# Qt's rich text ignores borders on blocks, so the rules under h1 and h2 are
+# painted: (thickness, gap below the text as a fraction of the line height)
+HEADING_RULES = {1: (1, 0.2), 2: (1, 0.2)}
+
 
 def zoom_key(path):
     return "document_zoom/" + quote(os.path.abspath(path), safe="")
@@ -116,6 +128,9 @@ class MarkdownBrowser(QTextBrowser):
         self.marker_color = None
         self.table_colors = None
         self._table_rects = None
+        self.heading_colors = None
+        self._heading_rules = None
+        self.document().setDocumentMargin(DOCUMENT_MARGIN)
         # (key, rects) for the last span measured: the hovered chip is
         # measured on every mouse move and every paint
         self._span_cache = None
@@ -257,6 +272,8 @@ class MarkdownBrowser(QTextBrowser):
         if points != current.pointSizeF():
             current.setPointSizeF(points)
             self.setFont(current)
+            # The column grows with the text
+            self._update_column()
             # Diagrams are pictures, which a font size doesn't reach
             self._fit_diagrams()
 
@@ -579,6 +596,25 @@ class MarkdownBrowser(QTextBrowser):
         if viewport is not None:
             viewport.update()
 
+    def apply_heading_colors(self, h1, h2):
+        """The colours of the rules painted under h1 and h2 headings."""
+        self.heading_colors = {1: QColor(h1), 2: QColor(h2)}
+        viewport = self.viewport()
+        if viewport is not None:
+            viewport.update()
+
+    def _update_column(self):
+        zoom = (self.font().pointSizeF() / self._base_points
+                if self._base_points else 1.0)
+        # The whole widget's width, so the column doesn't shift when the
+        # scroll bar comes and goes
+        room = self.contentsRect().width()
+        side = max(GUTTER, (room - COLUMN_WIDTH * zoom) / 2)
+        side = max(0, round(side - self.document().documentMargin()))
+        margins = self.viewportMargins()
+        if margins.left() != side or margins.right() != side:
+            self.setViewportMargins(side, 0, side, 0)
+
     def _tables(self, frame):
         for child in frame.childFrames():
             if isinstance(child, QTextTable):
@@ -615,6 +651,7 @@ class MarkdownBrowser(QTextBrowser):
 
     def _forget_layout(self, *_):
         self._table_rects = None
+        self._heading_rules = None
         self._span_cache = None
 
     def event(self, event):
@@ -626,6 +663,7 @@ class MarkdownBrowser(QTextBrowser):
     def resizeEvent(self, event):
         # A new width reflows every table
         self._forget_layout()
+        self._update_column()
         super().resizeEvent(event)
         self._fit_diagrams()
 
@@ -636,6 +674,35 @@ class MarkdownBrowser(QTextBrowser):
                      for table in self._tables(self.document().rootFrame()))
             self._table_rects = [rect for rect in rects if rect is not None]
         return self._table_rects
+
+    def heading_rules(self):
+        """(level, y) of each rule under an h1 or h2, in document coordinates."""
+        if self._heading_rules is None:
+            rules = []
+            block = self.document().begin()
+            while block.isValid():
+                level = block.blockFormat().headingLevel()
+                layout = block.layout()
+                if level in HEADING_RULES and layout is not None and layout.lineCount():
+                    line = layout.lineAt(layout.lineCount() - 1)
+                    gap = HEADING_RULES[level][1] * line.height()
+                    rules.append((level, layout.position().y() + line.y() + line.height() + gap))
+                block = block.next()
+            self._heading_rules = rules
+        return self._heading_rules
+
+    def _paint_heading_rules(self, painter):
+        margin = self.document().documentMargin()
+        left = margin - self.horizontalScrollBar().value()
+        width = self.document().textWidth() - 2 * margin
+        scroll = self.verticalScrollBar().value()
+        height = self.viewport().height()
+        for level, y in self.heading_rules():
+            y = round(y - scroll)
+            if y < -4 or y > height + 4:
+                continue
+            thickness = HEADING_RULES[level][0]
+            painter.fillRect(QRectF(left, y, width, thickness), self.heading_colors[level])
 
     def _paint_table_corners(self, painter):
         """Round each table off: mask its square corners with the page colour,
@@ -801,9 +868,13 @@ class MarkdownBrowser(QTextBrowser):
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
             self._paint_pending(painter)
             painter.end()
-        if self._hover_frag is None and self.table_colors is None:
+        if (self._hover_frag is None and self.table_colors is None
+                and self.heading_colors is None):
             return
         painter = QPainter(viewport)
+        if self.heading_colors is not None:
+            # Crisp lines: drawn before antialiasing is turned on
+            self._paint_heading_rules(painter)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         if self.table_colors is not None:
             self._paint_table_corners(painter)

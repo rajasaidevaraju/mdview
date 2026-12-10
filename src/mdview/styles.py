@@ -495,9 +495,8 @@ def markdown_css(colors, is_dark):
             font-family: {ui_stack()};
             color: {colors['html_text']}; 
             line-height: 1.7; 
-            padding: 40px; 
-            max-width: 900px;
-            margin: 0 auto;
+            /* Padding and the column width come from the browser's margins:
+               Qt's rich text ignores them here */
             background-color: {colors['html_bg']};
         }}
         p, li, strong, b, ul, ol, span {{
@@ -541,17 +540,21 @@ def markdown_css(colors, is_dark):
                (pre-wrap blocks no longer report nonBreakableLines) */
             letter-spacing: 0px;
         }}
-        h1, h2, h3, h4, h5, h6 {{ 
-            color: {colors['heading']}; 
-            margin-top: 1.8em; 
-            margin-bottom: 0.8em;
-            font-weight: 700;
+        /* Quiet headings: the text's own hue, a step brighter, set apart by
+           size and weight. The hairlines under h1 and h2 are painted by the
+           browser: Qt's rich text ignores borders on blocks */
+        h1, h2, h3, h4, h5, h6 {{
+            color: {colors['doc_heading']};
+            margin-top: 1.6em;
+            margin-bottom: 0.6em;
+            font-weight: 600;
         }}
-        h1 {{ font-size: 2.5em; border-bottom: 2px solid {colors['accent']}; padding-bottom: 15px; }}
-        h2 {{ font-size: 1.8em; border-bottom: 1px solid {colors['divider']}; padding-bottom: 8px; }}
-        h1 {{ color: {colors['h1']}; }}
-        h2 {{ color: {colors['h2']}; }}
-        h3 {{ color: {colors['h3']}; }}
+        /* Room below the hairline before the text resumes */
+        h1 {{ font-size: 2em; margin-top: 0.4em; margin-bottom: 0.9em; }}
+        h2 {{ font-size: 1.5em; margin-bottom: 0.9em; }}
+        h3 {{ font-size: 1.25em; }}
+        h4 {{ font-size: 1.05em; }}
+        h5, h6 {{ font-size: 1em; color: {colors['text_muted']}; }}
 
         table {{ 
             border-collapse: collapse; 

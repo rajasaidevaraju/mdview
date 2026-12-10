@@ -134,7 +134,7 @@ class MermaidTests(unittest.TestCase):
 
         with TemporaryDirectory() as folder:
             path = Path(folder) / "wide.png"
-            image = QImage(4000, 400, QImage.Format.Format_ARGB32)
+            image = QImage(1600, 400, QImage.Format.Format_ARGB32)
             image.fill(QColor("red"))
             image.save(str(path))
             done = Future()
@@ -146,12 +146,16 @@ class MermaidTests(unittest.TestCase):
             with patch("mdview.mermaid.worker.submit", return_value=done):
                 browser.setHtml(convert_markdown("```mermaid\ngraph LR\n```", css, "", ""))
             self.app.processEvents()
+            from mdview.mermaid import SCALE
             self.assertEqual(browser.horizontalScrollBar().maximum(), 0)
+            shrunk = browser._diagram_images[0].charFormat().toImageFormat()
+            self.assertLess(shrunk.width(), 1600 / SCALE)
+            # The reading column stops growing at its maximum width, which
+            # is wider than this diagram
             browser.resize(3000, 600)
             self.app.processEvents()
             fitted = browser._diagram_images[0].charFormat().toImageFormat()
-            from mdview.mermaid import SCALE
-            self.assertEqual(fitted.width(), 4000 / SCALE)  # natural size, at most
+            self.assertEqual(fitted.width(), 1600 / SCALE)  # natural size, at most
             browser.close()
 
     def test_diagram_follows_zoom(self):

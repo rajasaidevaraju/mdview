@@ -38,6 +38,8 @@ def theme_colors(is_dark):
             'text_muted': '#9d9d9d', 'heading': '#ffffff', 'divider': '#2b2b2b',
             # Dark+ blues (markup heading, constant, variable), lightened a touch
             'h1': '#7fb4e6', 'h2': '#7dd0ff', 'h3': '#b6e5fe',
+            # Headings in the preview: a soft white a step above the text
+            'doc_heading': '#e8e8e8',
             'code_text': '#ce9178', 'quote_text': '#9d9d9d',
             'table_border': '#3c3c3c', 'table_header_text': '#cccccc',
             'tab_hover_bg': '#2a2d2e', 'scrollbar': '#424242', 'scrollbar_hover': '#4f4f4f',
@@ -62,11 +64,15 @@ def theme_colors(is_dark):
             'text_muted': '#616161', 'heading': '#1f1f1f', 'divider': '#e5e5e5',
             # Light+ blues: accent, constant, variable
             'h1': '#005fb8', 'h2': '#0070c1', 'h3': '#001080',
+            # Headings in the preview: near-black, a step above the text
+            'doc_heading': '#1f1f1f',
             'code_text': '#a31515', 'quote_text': '#616161',
             'table_border': '#e5e5e5', 'table_header_text': '#3b3b3b',
             'tab_hover_bg': '#f2f2f2', 'scrollbar': '#c1c1c1', 'scrollbar_hover': '#929292',
             'tooltip_bg': '#f8f8f8', 'tooltip_border': '#c8c8c8',
             # Menu/list highlight: the accent, so white selected text stays legible
             'selection_bg': '#005fb8',
-            'tab_selected_bg': '#e8e8e8', 'tab_selected_text': '#000000',
+            # The current tab: a pale wash of the accent, as dark mode's tab
+            # is a deep one (VS Code's light list selection is plain grey)
+            'tab_selected_bg': '#dcebf8', 'tab_selected_text': '#004a8f',
         }
