@@ -6,9 +6,10 @@ import re
 from uuid import uuid4
 from urllib.parse import quote
 
-from PyQt6.QtCore import QEvent, QObject, pyqtSignal, QRect, QRectF, Qt, QTimer, QUrl
-from PyQt6.QtGui import (QBrush, QColor, QDesktopServices, QIcon, QImageReader, QKeySequence, QPainter,
-                         QPainterPath, QPen, QTextCursor, QTextDocument,
+from PyQt6.QtCore import (QEvent, QObject, pyqtSignal, QPointF, QRect, QRectF, QSizeF, Qt,
+                          QTimer, QUrl)
+from PyQt6.QtGui import (QBrush, QColor, QDesktopServices, QIcon, QImage, QKeySequence, QPainter,
+                         QPainterPath, QPen, QTextBlockFormat, QTextCursor, QTextDocument,
                          QTextFormat, QTextImageFormat, QTextTable)
 from PyQt6.QtWidgets import QApplication, QTextBrowser, QToolTip
 
@@ -25,6 +26,19 @@ from .zoom import WheelZoom, clamp_points
 COPY_SCHEME = "copy:"
 
 DIAGRAM_BLOCK = re.compile(r'<pre data-mdview-mermaid="(dark|default)">(.*?)</pre>', re.DOTALL)
+# A diagram's natural size, kept on its image so it can shrink to fit a
+# narrow window and grow back when the window widens
+DIAGRAM_WIDTH = QTextFormat.Property.UserProperty + 1
+DIAGRAM_HEIGHT = QTextFormat.Property.UserProperty + 2
+# Marks the blank stand-in image a diagram occupies while it renders; the
+# card and spinner are painted over it
+DIAGRAM_PENDING = QTextFormat.Property.UserProperty + 3
+DIAGRAM_SOURCE = QTextFormat.Property.UserProperty + 4
+DIAGRAM_PIXEL_RATIO = QTextFormat.Property.UserProperty + 5
+DIAGRAM_FILE = QTextFormat.Property.UserProperty + 6
+PENDING_IMAGE = "mdview-diagram:pending"
+PENDING_HEIGHT = 120
+SPINNER_RADIUS = 9
 
 # The hover chip is painted, not applied as a character format: Qt's text
 # formats can only fill a plain rectangle, and recolouring the text itself
@@ -56,7 +70,10 @@ class _RenderCompletion(QObject):
     finished = pyqtSignal(object)
 
     def notify(self, future):
-        self.finished.emit(future)
+        try:
+            self.finished.emit(future)
+        except RuntimeError:
+            pass  # The browser closed first: no one is left to tell.
 
 
 class MarkdownBrowser(QTextBrowser):
@@ -74,6 +91,16 @@ class MarkdownBrowser(QTextBrowser):
         self._pending = None
         self._queued_render = None
         self._diagrams = {}
+        self._diagram_originals = {}
+        self._diagram_images = []
+        # Image resources given to the document. Qt keeps a document's
+        # resources across setHtml, so these are reused by position and
+        # emptied when unused: fresh names would strand every render's images.
+        self._diagram_resources = 0
+        self._spinner_angle = 0
+        self._spinner = QTimer(self)
+        self._spinner.setInterval(33)
+        self._spinner.timeout.connect(self._spin)
         self._diagram_completion = _RenderCompletion()
         self._diagram_completion.finished.connect(
             self._diagram_ready, Qt.ConnectionType.QueuedConnection)
@@ -230,6 +257,8 @@ class MarkdownBrowser(QTextBrowser):
         if points != current.pointSizeF():
             current.setPointSizeF(points)
             self.setFont(current)
+            # Diagrams are pictures, which a font size doesn't reach
+            self._fit_diagrams()
 
     def zoom_offset(self):
         """Points above (or below) the default size, shared with the editor."""
@@ -271,6 +300,10 @@ class MarkdownBrowser(QTextBrowser):
             self.destroyed.disconnect(future.cancel)
             future.cancel()
         self._diagrams.clear()
+        self._diagram_originals.clear()
+        self._diagram_images.clear()
+        self._release_diagram_resources()
+        self._spinner.stop()
         placeholders = {}
 
         def placeholder(match):
@@ -284,39 +317,147 @@ class MarkdownBrowser(QTextBrowser):
         self._color_list_markers()
         if placeholders:
             from .mermaid import render_diagram, worker
+            document = self.document()
+            blank = QImage(1, 1, QImage.Format.Format_ARGB32)
+            blank.fill(Qt.GlobalColor.transparent)
+            document.addResource(QTextDocument.ResourceType.ImageResource.value,
+                                 QUrl(PENDING_IMAGE), blank)
+            search_from = QTextCursor(document)
             for marker, (source, theme) in placeholders.items():
-                cursor = self.document().find(marker)
+                cursor = document.find(marker, search_from)
                 if cursor.isNull():
                     continue
-                cursor.insertText("Rendering Mermaid diagram…")
+                stand_in = QTextImageFormat()
+                stand_in.setName(PENDING_IMAGE)
+                stand_in.setProperty(DIAGRAM_PENDING, True)
+                cursor.insertImage(stand_in)
+                search_from = QTextCursor(cursor)
+                pending = self._select_image(cursor)
+                self._fit_diagram(pending)
                 future = worker.submit(render_diagram, source, theme)
-                self._diagrams[future] = (cursor.block(), source)
+                self._diagrams[future] = (pending, source)
                 self.destroyed.connect(future.cancel)
                 future.add_done_callback(self._diagram_completion.notify)
+            if self._diagrams:
+                self._spinner.start()
+
+    def _select_image(self, cursor):
+        """A selection over the image just before cursor.
+
+        It keeps tracking the image as diagrams above it finish and change
+        the text before it.
+        """
+        placed = QTextCursor(self.document())
+        placed.setPosition(cursor.position() - 1)
+        placed.setPosition(cursor.position(), QTextCursor.MoveMode.KeepAnchor)
+        return placed
 
     def _diagram_ready(self, future):
         pending = self._diagrams.pop(future, None)
         if pending is None:
-            return  # The document or theme changed while the CLI was running.
+            return  # The document or theme changed while it rendered.
         self.destroyed.disconnect(future.cancel)
-        block, source = pending
-        cursor = QTextCursor(block)
-        cursor.movePosition(QTextCursor.MoveOperation.EndOfBlock, QTextCursor.MoveMode.KeepAnchor)
+        if not self._diagrams:
+            self._spinner.stop()
+        cursor, source = pending
+        # Repaint where the card was, in case the replacement is smaller
+        for rect in self._pending_rects([cursor]):
+            self.viewport().update(rect.adjusted(-2, -2, 2, 2))
         try:
             path = future.result()
-            size = QImageReader(str(path)).size()
-            if not size.isValid():
-                raise ValueError("Mermaid CLI produced an unreadable image.")
-        except (OSError, ValueError) as error:
+            original = self._diagram_originals.get(str(path))
+            if original is None:
+                original = QImage(str(path))
+            if original.isNull():
+                raise ValueError("Mermaid produced an unreadable image.")
+        # Any failure, not just the expected ones: an exception escaping a
+        # Qt slot aborts the whole app under PyQt6
+        except Exception as error:
             cursor.insertHtml(f"<i>{html_text.escape(str(error))}</i>"
                               f"<pre>{html_text.escape(source.rstrip())}</pre>")
             return
         from .mermaid import SCALE
         image = QTextImageFormat()
-        image.setName(QUrl.fromLocalFile(str(path)).toString())
-        image.setWidth(size.width() / SCALE)
-        image.setHeight(size.height() / SCALE)
+        self._diagram_originals[str(path)] = original
+        size = original.size()
+        image.setProperty(DIAGRAM_FILE, str(path))
+        image.setName(f"mdview-diagram:{len(self._diagram_images)}")
+        self._diagram_resources = max(self._diagram_resources, len(self._diagram_images) + 1)
+        image.setProperty(DIAGRAM_WIDTH, size.width() / SCALE)
+        image.setProperty(DIAGRAM_HEIGHT, size.height() / SCALE)
+        image.setProperty(DIAGRAM_SOURCE, source)
         cursor.insertImage(image)
+        centred = QTextBlockFormat()
+        centred.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        cursor.mergeBlockFormat(centred)
+        placed = self._select_image(cursor)
+        self._diagram_images.append(placed)
+        self._fit_diagram(placed)
+
+    def _release_diagram_resources(self):
+        """Empty the images the last page's diagrams left in the document."""
+        document = self.document()
+        for index in range(self._diagram_resources):
+            document.addResource(QTextDocument.ResourceType.ImageResource.value,
+                                 QUrl(f"mdview-diagram:{index}"), QImage())
+        self._diagram_resources = 0
+
+    def _fit_diagrams(self):
+        for placed in self._diagram_images:
+            self._fit_diagram(placed)
+        for placed, _ in self._diagrams.values():
+            self._fit_diagram(placed)
+
+    def _fit_diagram(self, placed):
+        """Size a diagram to the zoom, shrinking it to fit the text column.
+
+        Qt's rich text can't scroll a block sideways, so a wide diagram would
+        otherwise widen the whole page and scroll every line horizontally.
+        """
+        image = placed.charFormat().toImageFormat()
+        if not image.isValid():
+            return
+        document = self.document()
+        frame = document.rootFrame().frameFormat()
+        block = placed.block().blockFormat()
+        room = (self.viewport().width() - 2 * document.documentMargin()
+                - frame.leftMargin() - frame.rightMargin()
+                - 2 * frame.padding() - 2 * frame.border()
+                - block.leftMargin() - block.rightMargin()
+                - block.indent() * document.indentWidth())
+        zoom = (self.font().pointSizeF() / self._base_points
+                if self._base_points else 1.0)
+        if image.boolProperty(DIAGRAM_PENDING):
+            # The loading card spans the text column at a fixed height
+            width, height = max(room, 1), PENDING_HEIGHT * zoom
+            if abs(image.width() - width) < 0.5 and abs(image.height() - height) < 0.5:
+                return
+            image.setWidth(width)
+            image.setHeight(height)
+            placed.setCharFormat(image)
+            return
+        width, height = image.property(DIAGRAM_WIDTH), image.property(DIAGRAM_HEIGHT)
+        if not width or not height:
+            return
+        scale = min(zoom, max(room, 1) / width)
+        ratio = self.viewport().devicePixelRatioF()
+        if (abs(image.width() - width * scale) < 0.5
+                and image.doubleProperty(DIAGRAM_PIXEL_RATIO) == ratio):
+            return
+        # QTextBrowser samples inline images unevenly when it shrinks them.
+        # Filter the original to the target device pixels before Qt paints it.
+        url = QUrl(image.name())
+        original = self._diagram_originals[image.stringProperty(DIAGRAM_FILE)]
+        fitted = original.scaled(max(1, round(width * scale * ratio)),
+                                 max(1, round(height * scale * ratio)),
+                                 Qt.AspectRatioMode.IgnoreAspectRatio,
+                                 Qt.TransformationMode.SmoothTransformation)
+        fitted.setDevicePixelRatio(ratio)
+        document.addResource(QTextDocument.ResourceType.ImageResource.value, url, fitted)
+        image.setProperty(DIAGRAM_PIXEL_RATIO, ratio)
+        image.setWidth(width * scale)
+        image.setHeight(height * scale)
+        placed.setCharFormat(image)
 
     def contextMenuEvent(self, event):
         self.finish_loading()
@@ -324,6 +465,19 @@ class MarkdownBrowser(QTextBrowser):
         for action in standard.actions():
             action.setIcon(QIcon())
         menu = ContextMenu(self)
+        diagram = self.diagram_at(event.pos())
+        if diagram is not None:
+            pos = event.pos()
+            copy_image = menu.addAction("Copy Image")
+            copy_image.triggered.connect(
+                lambda: self.copy_diagram_image(diagram)
+                and show_toast(self.viewport(), "Image copied", pos))
+            copy_source = menu.addAction("Copy Mermaid Source")
+            source = diagram.stringProperty(DIAGRAM_SOURCE)
+            copy_source.triggered.connect(
+                lambda: (QApplication.clipboard().setText(source),
+                         self._show_copied_toast(pos)))
+            menu.addSeparator()
         menu.addActions(standard.actions())
         menu.addSeparator()
         copy_all = menu.addAction("Copy All")
@@ -463,10 +617,17 @@ class MarkdownBrowser(QTextBrowser):
         self._table_rects = None
         self._span_cache = None
 
+    def event(self, event):
+        result = super().event(event)
+        if event.type() == QEvent.Type.DevicePixelRatioChange and hasattr(self, "_diagram_images"):
+            self._fit_diagrams()
+        return result
+
     def resizeEvent(self, event):
         # A new width reflows every table
         self._forget_layout()
         super().resizeEvent(event)
+        self._fit_diagrams()
 
     def table_rects(self):
         if self._table_rects is None:
@@ -533,10 +694,114 @@ class MarkdownBrowser(QTextBrowser):
             return []
         return self._span_rects(*self._hover_frag, padding=3)
 
+    def _pending_rects(self, cursors=None):
+        """Viewport rectangles of the loading cards for diagrams still rendering."""
+        if cursors is None:
+            cursors = [cursor for cursor, _ in self._diagrams.values()]
+        rects = []
+        for cursor in cursors:
+            if cursor.charFormat().boolProperty(DIAGRAM_PENDING):
+                rect = self._image_rect(cursor)
+                if rect is not None:
+                    rects.append(rect)
+        return rects
+
+    def _image_rect(self, cursor):
+        """Where the image cursor selects is drawn, in viewport coordinates."""
+        image = cursor.charFormat().toImageFormat()
+        block = cursor.block()
+        position = cursor.selectionStart() - block.position()
+        line = block.layout().lineForTextPosition(position)
+        if not image.isValid() or not line.isValid():
+            return None
+        top_left = self.document().documentLayout().blockBoundingRect(block).topLeft() + QPointF(
+            line.cursorToX(position)[0], line.y() + line.ascent() - image.height())
+        offset = QPointF(self.horizontalScrollBar().value(), self.verticalScrollBar().value())
+        return QRectF(top_left - offset, QSizeF(image.width(), image.height())).toAlignedRect()
+
+    def diagram_at(self, pos):
+        """The rendered diagram's image format under viewport pos, or None."""
+        for placed in self._diagram_images:
+            rect = self._image_rect(placed)
+            if rect is not None and rect.contains(pos):
+                return placed.charFormat().toImageFormat()
+        return None
+
+    def copy_diagram_image(self, image):
+        """Put the diagram on the clipboard at full resolution.
+
+        It is drawn on a transparent background, so it gets the page colour:
+        light dark-theme text would vanish if pasted onto a white page.
+        """
+        picture = self._diagram_originals.get(image.stringProperty(DIAGRAM_FILE))
+        if picture is None or picture.isNull():
+            return False
+        background = self.table_colors[0] if self.table_colors else QColor("#ffffff")
+        flat = QImage(picture.size(), QImage.Format.Format_ARGB32)
+        flat.fill(background)
+        painter = QPainter(flat)
+        painter.drawImage(0, 0, picture)
+        painter.end()
+        QApplication.clipboard().setImage(flat)
+        return True
+
+    def _spin(self):
+        if not self._diagrams or not self.isVisible():
+            return
+        self._spinner_angle = (self._spinner_angle + 12) % 360
+        viewport = self.viewport()
+        visible = viewport.rect()
+        for rect in self._pending_rects():
+            if rect.intersects(visible):
+                viewport.update(rect)
+
+    def _paint_pending(self, painter):
+        """A card with a spinner where each diagram will appear."""
+        background, border = self.table_colors or (QColor("#ffffff"), QColor("#d0d0d0"))
+        dark = background.lightness() < 128
+        fill = QColor("#262626" if dark else "#f6f8fa")
+        muted = QColor("#9d9d9d" if dark else "#616161")
+        accent = QColor(self.marker_color or "#0078d4")
+        track = QColor(accent)
+        track.setAlpha(50)
+        font = self.font()
+        visible = self.viewport().rect()
+        for rect in self._pending_rects():
+            if not rect.intersects(visible):
+                continue
+            card = QRectF(rect).adjusted(0.5, 0.5, -0.5, -0.5)
+            painter.setPen(QPen(border, 1, Qt.PenStyle.DashLine))
+            painter.setBrush(fill)
+            painter.drawRoundedRect(card, 8, 8)
+            centre = card.center() - QPointF(0, 12)
+            ring = QRectF(centre.x() - SPINNER_RADIUS, centre.y() - SPINNER_RADIUS,
+                          2 * SPINNER_RADIUS, 2 * SPINNER_RADIUS)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            pen = QPen(track, 2.5)
+            painter.setPen(pen)
+            painter.drawEllipse(ring)
+            pen.setColor(accent)
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            painter.setPen(pen)
+            # Qt measures arcs in sixteenths of a degree, anticlockwise
+            painter.drawArc(ring, -self._spinner_angle * 16, 100 * 16)
+            painter.setFont(font)
+            painter.setPen(muted)
+            painter.drawText(QRectF(card.left(), ring.bottom() + 8, card.width(), 24),
+                             Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop,
+                             "Rendering diagram…")
+
     def paintEvent(self, event):
         super().paintEvent(event)
         viewport = self.viewport()
-        if viewport is None or (self._hover_frag is None and self.table_colors is None):
+        if viewport is None:
+            return
+        if self._diagrams:
+            painter = QPainter(viewport)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            self._paint_pending(painter)
+            painter.end()
+        if self._hover_frag is None and self.table_colors is None:
             return
         painter = QPainter(viewport)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)

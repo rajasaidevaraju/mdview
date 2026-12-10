@@ -114,7 +114,6 @@ class ArchiveDrawer(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
 
-        # Header
         header = QFrame()
         header.setObjectName("archiveHeader")
         header_layout = QHBoxLayout(header)
@@ -145,7 +144,6 @@ class ArchiveDrawer(QWidget):
         header_layout.addWidget(self.close_btn)
         layout.addWidget(header)
 
-        # Body: the list beside the contents
         self.splitter = QSplitter(Qt.Orientation.Horizontal)
         self.splitter.setChildrenCollapsible(False)
 

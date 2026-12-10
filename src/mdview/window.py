@@ -94,15 +94,15 @@ class MarkdownViewer(QMainWindow):
         QTimer.singleShot(0, warm_up)
         self._html_style = None
         self._theme_cover = None
+        # (browser, callback) waiting on a preview to start the theme fade
+        self._theme_wait = None
         # File path -> mtime at which the user was last told it isn't UTF-8,
         # so a re-render (theme change, refresh) doesn't ask all over again
         self._encoding_prompted = {}
         self._arranging = False
 
-        # Persistence
         self.settings = QSettings("Niruthi", "MdView")
         
-        # Theme management
         self.theme_mode = self.settings.value("theme_mode", "System")
         self.is_dark = effective_dark_mode(self.theme_mode)
         self.apply_theme_colors()
@@ -112,7 +112,7 @@ class MarkdownViewer(QMainWindow):
         self.setWindowIcon(QIcon(self.icon_path))
         self.resize(1100, 800)
 
-        # Main Layout: the documents, or the welcome page until a folder is chosen
+        # The documents, or the welcome page until a folder is chosen
         self.pages = QStackedWidget()
         self.setCentralWidget(self.pages)
         central_widget = QWidget()
@@ -124,13 +124,11 @@ class MarkdownViewer(QMainWindow):
         self.layout.setContentsMargins(0, 0, 0, 0)
         self.layout.setSpacing(0)
 
-        # Toolbar
         self.toolbar = QToolBar("Main Toolbar")
         self.toolbar.setObjectName("mainToolbar")
         self.toolbar.setMovable(False)
         self.addToolBar(Qt.ToolBarArea.TopToolBarArea, self.toolbar)
 
-        # Edit / Save actions for the built-in editor
         self.new_btn = QPushButton(" New")
         self.new_btn.setObjectName("newDocument")
         self.new_btn.setToolTip("New document (Ctrl+N)")
@@ -175,12 +173,10 @@ class MarkdownViewer(QMainWindow):
         self.folder_btn.clicked.connect(self.choose_folder)
         self.folder_action = self.toolbar.addWidget(self.folder_btn)
 
-        # Search Bar (Ctrl+F)
         self.search_bar = SearchBar(self.current_view)
         self.search_bar.apply_colors(self.colors, self.is_dark)
         self.layout.addWidget(self.search_bar)
 
-        # Tabs
         self.tabs = QTabWidget()
         # Must be in place before any tab is added
         self.tabs.setTabBar(ScrollingTabBar())
@@ -214,11 +210,9 @@ class MarkdownViewer(QMainWindow):
         self.archive_strip.clicked.connect(self.toggle_archive)
         self.layout.addWidget(self.archive_strip)
 
-        # File watcher for auto-refresh
         self.watcher = DocsWatcher(self)
         self.watcher.changed.connect(self.handle_fs_change)
 
-        # Shortcuts
         self.document_shortcuts = register_shortcuts(self)
         
         # Theme Selector pinned to the right edge of the toolbar
@@ -452,12 +446,14 @@ class MarkdownViewer(QMainWindow):
         return cover
 
     def _reveal_theme_change(self, cover):
+        self._stop_waiting_for_preview()
         cover.generation = getattr(cover, "generation", 0) + 1
         generation = cover.generation
 
         def start():
             if (self._theme_cover is cover and cover.generation == generation
                     and cover.fade.state() != QPropertyAnimation.State.Running):
+                self._stop_waiting_for_preview()
                 cover.fade.setStartValue(cover.effect.opacity())
                 cover.fade.start()
 
@@ -465,10 +461,26 @@ class MarkdownViewer(QMainWindow):
         browser = tab.browser if tab is not None and not tab.editing else None
         if browser is not None and browser.loading:
             browser.preview_ready.connect(start, Qt.ConnectionType.SingleShotConnection)
+            self._theme_wait = (browser, start)
             QTimer.singleShot(self.THEME_HOLD_MS, start)
         else:
             # One event-loop turn so the restyled widgets paint under the cover
             QTimer.singleShot(0, start)
+
+    def _stop_waiting_for_preview(self):
+        """Drop a fade still waiting on a preview.
+
+        The timer can start the fade first, or another theme change can
+        replace it; the connection would otherwise keep the callback, and
+        the cover it holds, for as long as the browser lives.
+        """
+        wait, self._theme_wait = self._theme_wait, None
+        if wait is not None:
+            browser, start = wait
+            try:
+                browser.preview_ready.disconnect(start)
+            except (TypeError, RuntimeError):
+                pass  # Already fired, or the browser is gone
 
     def _drop_theme_cover(self, cover):
         if self._theme_cover is cover:
@@ -1369,6 +1381,9 @@ class MarkdownViewer(QMainWindow):
                 md_content = f"# Error\n\nCould not read file: `{e}`"
 
         scroll_pos = browser.verticalScrollBar().value() if preserve_scroll else 0
+        if "mermaid" in md_content:
+            from . import mermaid
+            mermaid.warm_up(md_content, "dark" if self.is_dark else "default")
         passage = opening_passage(md_content) if tab.read_error is None else None
         if passage is None:
             browser.setHtml(self.render_markdown(md_content))

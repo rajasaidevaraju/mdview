@@ -35,6 +35,11 @@ def opening_passage(source):
     return prefix[:boundary] if boundary > 0 else prefix
 
 
+def is_mermaid_fence(match):
+    classes = (match["attrs"] or "").lower().split()
+    return (match["lang"] or "").lower() == "mermaid" or ".mermaid" in classes
+
+
 def markdown_converter():
     if not hasattr(_converters, "markdown"):
         import markdown
@@ -53,7 +58,8 @@ def markdown_converter():
                     return lines
 
                 def diagram(match):
-                    if (match["lang"] or "").lower() != "mermaid":
+                    # ```mermaid, or the attribute form ```{.mermaid}
+                    if not is_mermaid_fence(match):
                         return match[0]
                     code = html.escape(match["code"])
                     block = f'<pre data-mdview-mermaid="{self.md.diagram_theme}">{code}</pre>'

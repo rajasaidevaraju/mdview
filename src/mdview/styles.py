@@ -8,7 +8,6 @@ from .theme import theme_colors
 
 def button_style(color, hover, pressed=None):
     if not pressed:
-        # Shift bridge to darker for pressed state
         c = QColor(hover)
         pressed = c.darker(115).name()
 
@@ -213,7 +212,6 @@ def app_stylesheet(colors, is_dark):
             color: {colors['text_main']};
         }}
 
-        /* ScrollBar Styling */
         QScrollBar:vertical {{
             border: none;
             background: {colors['bg_main']};
@@ -292,7 +290,6 @@ def app_stylesheet(colors, is_dark):
             image: none;
         }}
 
-        /* Context Menu & Selection */
         /* Drawn like the theme dropdown: a rounded panel of rounded rows */
         QMenu {{
             background-color: {colors['bg_tab_pane']};
@@ -332,7 +329,6 @@ def app_stylesheet(colors, is_dark):
             selection-color: white;
         }}
 
-        /* Search Bar */
         #searchBar {{
             background-color: {colors['toolbar_bg']};
             border-bottom: 1px solid {colors['border']};
@@ -493,7 +489,6 @@ def markdown_css(colors, is_dark):
 
     syn = DARK_SYNTAX if is_dark else LIGHT_SYNTAX
 
-    # Premium CSS for the content
     html_style = f"""
     <style>
         body {{ 
@@ -558,7 +553,6 @@ def markdown_css(colors, is_dark):
         h2 {{ color: {colors['h2']}; }}
         h3 {{ color: {colors['h3']}; }}
 
-        /* Tables */
         table {{ 
             border-collapse: collapse; 
             width: 100%; 
@@ -593,7 +587,6 @@ def markdown_css(colors, is_dark):
         }}
         img {{ max-width: 100%; height: auto; border-radius: 8px; margin: 20px 0; }}
 
-        /* Syntax Highlighting */
         .codehilite .hll {{ background-color: {syn['hll']} }}
         .codehilite .c {{ color: {syn['comment']}; font-style: italic }}
         .codehilite .err {{ border: 1px solid {syn['error']} }}
