@@ -1,8 +1,9 @@
 """Local Mermaid rendering: merman lays diagrams out, resvg draws them.
 
 Neither needs a browser or Node, so a diagram takes a fraction of a second
-rather than the seconds a headless Chrome launch costs. Finished PNGs are
-cached on disk by source and theme.
+rather than the seconds a headless Chrome launch costs. Laid-out SVGs are
+cached on disk by source and theme; the browser draws them at the size they
+are shown, so no oversized picture is kept and scaled down.
 """
 
 import hashlib
@@ -15,9 +16,11 @@ from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from functools import lru_cache
 from pathlib import Path
 from threading import Lock, Timer, current_thread
+from typing import NamedTuple
 from weakref import WeakValueDictionary
 
 from PyQt6.QtCore import QStandardPaths
+from PyQt6.QtGui import QImage
 
 from .fonts import FONT_DIR
 
@@ -28,11 +31,10 @@ DRAWERS_IDLE_SECONDS = 60
 # A separate queue keeps diagrams from delaying Markdown previews. One
 # thread per drawer: each mostly waits on its drawing process.
 worker = ThreadPoolExecutor(max_workers=DRAWERS, thread_name_prefix="mdview-mermaid")
-# Rendered at 2x so diagrams stay sharp on high-DPI screens and moderate
-# zoom; drawing time grows with the pixel count, and 3x costs twice as long
+# The resolution a diagram is copied to the clipboard at
 SCALE = 2
 # Bump when the drawing pipeline changes, so cached diagrams are redrawn
-PIPELINE = "merman-v5"
+PIPELINE = "merman-v6"
 MISSING = "Mermaid needs merman and resvg-py: pip install -r requirements.txt"
 # Every edit of every diagram, in each theme, adds a file; past this the
 # least recently used ones go
@@ -59,6 +61,26 @@ _processes_failed = False
 LABEL_ENTITIES = re.compile(r"&?#(38|60|62);")
 NAMED_ENTITIES = {"38": "#amp;", "60": "#lt;", "62": "#gt;"}
 ESCAPED_ENTITY = re.compile(r"&amp;(#\d+|[a-zA-Z][a-zA-Z0-9]*);")
+VIEW_BOX = re.compile(r'viewBox="([^"]+)"')
+CACHED = (".svg", ".png")  # .png: pictures left by earlier versions
+
+
+class Diagram(NamedTuple):
+    """A laid-out diagram and its first picture."""
+    path: Path
+    svg: str
+    width: float  # natural size, in CSS pixels
+    height: float
+    image: QImage  # drawn at the zoom the caller asked for
+
+
+def natural_size(svg):
+    """The size a diagram is drawn at with zoom 1: its viewBox's."""
+    match = VIEW_BOX.search(svg)
+    if match is None:
+        raise ValueError("Mermaid produced a diagram without a size.")
+    _, _, width, height = map(float, match[1].replace(",", " ").split())
+    return width, height
 
 
 def diagram_style(theme):
@@ -310,7 +332,7 @@ def _give_up_on_processes(broken):
         pass
 
 
-def draw_png(svg):
+def draw_png(svg, zoom=SCALE):
     """PNG bytes for svg, drawn in a worker process when one can be had."""
     from . import _draw
     try:
@@ -325,13 +347,13 @@ def draw_png(svg):
     try:
         if pool is not None:
             try:
-                return pool.submit(_draw.draw, svg, SCALE, FONT_DIR).result()
+                return pool.submit(_draw.draw, svg, zoom, FONT_DIR).result()
             except ValueError:
                 raise  # resvg rejected the SVG; repeating the draw cannot help
             except Exception:
                 pool_failed = True  # The drawing or the pool; drawing here tells which
         try:
-            png = _draw.draw(svg, SCALE, FONT_DIR)
+            png = _draw.draw(svg, zoom, FONT_DIR)
         except Exception as error:
             raise ValueError(_message(error)) from None
         if pool_failed:
@@ -346,13 +368,14 @@ def cache_path(source, theme):
     cache = Path(QStandardPaths.writableLocation(
         QStandardPaths.StandardLocation.CacheLocation)) / "mermaid"
     options, _ = _render_options(theme)
-    digest = hashlib.sha256(f"{PIPELINE}:{SCALE}:{options}\0{source}".encode()).hexdigest()
-    return cache / f"{digest}.png"
+    digest = hashlib.sha256(f"{PIPELINE}:{options}\0{source}".encode()).hexdigest()
+    return cache / f"{digest}.svg"
 
 
-def _warm():
-    with _engine_lock:
-        _engine()
+def _warm(layout=True):
+    if layout:
+        with _engine_lock:
+            _engine()
     pool = _acquire_pool()
     try:
         from ._draw import ready
@@ -362,18 +385,55 @@ def _warm():
 
 
 def warm_up(markdown, theme):
-    """Overlap engine and process startup with previewing an uncached diagram."""
-    if _engine_instance is not None and (_pool is not None or _processes_failed):
+    """Overlap engine and process startup with previewing a page's diagrams.
+
+    Every diagram is drawn, so the drawing processes are wanted for any; the
+    layout engine only for one that isn't cached.
+    """
+    need_pool = _pool is None and not _processes_failed
+    need_engine = _engine_instance is None
+    if not need_pool and not need_engine:
         return
     from markdown.extensions.fenced_code import FencedBlockPreprocessor
     from .render import is_mermaid_fence
-    for fence in FencedBlockPreprocessor.FENCED_BLOCK_RE.finditer(markdown):
-        if is_mermaid_fence(fence) and not cache_path(fence["code"], theme).is_file():
-            worker.submit(_warm)
-            return
+    fences = [fence for fence in FencedBlockPreprocessor.FENCED_BLOCK_RE.finditer(markdown)
+              if is_mermaid_fence(fence)]
+    if not fences:
+        return
+    layout = need_engine and any(not cache_path(fence["code"], theme).is_file()
+                                 for fence in fences)
+    if layout or need_pool:
+        worker.submit(_warm, layout)
+
+
+def draw_image(svg, zoom):
+    """svg drawn at zoom times its natural size."""
+    image = QImage.fromData(draw_png(svg, zoom))
+    if image.isNull():
+        raise ValueError("Mermaid produced an unreadable image.")
+    return image
+
+
+def load_diagram(source, theme, fit):
+    """The diagram for source, drawn at the zoom fit picks from its natural size.
+
+    fit(width, height) runs in this worker thread, so it must only read
+    values captured when the request was made.
+    """
+    path = render_diagram(source, theme)
+    try:
+        svg = path.read_text(encoding="utf-8")
+    except OSError:
+        # Trimmed from the cache by another instance between write and read
+        path.unlink(missing_ok=True)
+        path = render_diagram(source, theme)
+        svg = path.read_text(encoding="utf-8")
+    width, height = natural_size(svg)
+    return Diagram(path, svg, width, height, draw_image(svg, fit(width, height)))
 
 
 def render_diagram(source, theme):
+    """The cached SVG file for source, laid out if need be."""
     path = cache_path(source, theme)
     with _cache_locks_guard:
         lock = _cache_locks.get(path)
@@ -391,13 +451,13 @@ def _render_cached(path, source, theme):
         except OSError:
             pass
         return path
-    png = draw_png(render_svg(source, theme))
+    svg = render_svg(source, theme)
     cache.mkdir(parents=True, exist_ok=True)
-    # Publish only finished images, including across concurrent app instances.
-    descriptor, temporary = tempfile.mkstemp(dir=cache, suffix=".png.tmp")
+    # Publish only finished files, including across concurrent app instances.
+    descriptor, temporary = tempfile.mkstemp(dir=cache, suffix=".svg.tmp")
     try:
-        with os.fdopen(descriptor, "wb") as file:
-            file.write(png)
+        with os.fdopen(descriptor, "w", encoding="utf-8") as file:
+            file.write(svg)
         os.replace(temporary, path)
     except BaseException:
         Path(temporary).unlink(missing_ok=True)
@@ -411,7 +471,7 @@ def trim_cache(cache, limit=CACHE_LIMIT):
     try:
         files = []
         for entry in os.scandir(cache):
-            if entry.name.endswith(".png") and entry.is_file():
+            if entry.name.endswith(CACHED) and entry.is_file():
                 stat = entry.stat()
                 files.append((stat.st_mtime, stat.st_size, entry.path))
     except OSError:

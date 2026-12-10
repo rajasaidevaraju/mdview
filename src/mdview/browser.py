@@ -34,10 +34,14 @@ DIAGRAM_HEIGHT = QTextFormat.Property.UserProperty + 2
 # card and spinner are painted over it
 DIAGRAM_PENDING = QTextFormat.Property.UserProperty + 3
 DIAGRAM_SOURCE = QTextFormat.Property.UserProperty + 4
-DIAGRAM_PIXEL_RATIO = QTextFormat.Property.UserProperty + 5
+# The width in device pixels the diagram's picture was drawn at
+DIAGRAM_PIXELS = QTextFormat.Property.UserProperty + 5
 DIAGRAM_FILE = QTextFormat.Property.UserProperty + 6
 PENDING_IMAGE = "mdview-diagram:pending"
 PENDING_HEIGHT = 120
+# Diagrams are drawn again at their new size once resizing or zooming has
+# paused this long; until then Qt stretches the picture they have
+REDRAW_DELAY_MS = 120
 SPINNER_RADIUS = 9
 
 # The hover chip is painted, not applied as a character format: Qt's text
@@ -103,8 +107,23 @@ class MarkdownBrowser(QTextBrowser):
         self._pending = None
         self._queued_render = None
         self._diagrams = {}
-        self._diagram_originals = {}
+        # Each shown diagram's SVG, by cache file: pictures are drawn from it
+        # at the size they're shown, so no full-size copy is kept
+        self._diagram_svgs = {}
         self._diagram_images = []
+        # Redraws in flight: future -> (image cursor, pixels, ratio, page)
+        self._redraws = {}
+        # Resource name -> the pixel width a redraw is already coming for
+        self._redrawing = {}
+        # Counts documents shown, so late redraws for an old one are dropped
+        self._page = 0
+        self._redraw_timer = QTimer(self)
+        self._redraw_timer.setSingleShot(True)
+        self._redraw_timer.setInterval(REDRAW_DELAY_MS)
+        self._redraw_timer.timeout.connect(self._redraw_diagrams)
+        self._redraw_completion = _RenderCompletion()
+        self._redraw_completion.finished.connect(
+            self._redraw_ready, Qt.ConnectionType.QueuedConnection)
         # Image resources given to the document. Qt keeps a document's
         # resources across setHtml, so these are reused by position and
         # emptied when unused: fresh names would strand every render's images.
@@ -317,8 +336,14 @@ class MarkdownBrowser(QTextBrowser):
             self.destroyed.disconnect(future.cancel)
             future.cancel()
         self._diagrams.clear()
-        self._diagram_originals.clear()
+        self._diagram_svgs.clear()
         self._diagram_images.clear()
+        self._page += 1
+        self._redraw_timer.stop()
+        for future in self._redraws:
+            future.cancel()
+        self._redraws.clear()
+        self._redrawing.clear()
         self._release_diagram_resources()
         self._spinner.stop()
         placeholders = {}
@@ -333,7 +358,7 @@ class MarkdownBrowser(QTextBrowser):
         super().setHtml(html)
         self._color_list_markers()
         if placeholders:
-            from .mermaid import render_diagram, worker
+            from .mermaid import load_diagram, worker
             document = self.document()
             blank = QImage(1, 1, QImage.Format.Format_ARGB32)
             blank.fill(Qt.GlobalColor.transparent)
@@ -351,7 +376,7 @@ class MarkdownBrowser(QTextBrowser):
                 search_from = QTextCursor(cursor)
                 pending = self._select_image(cursor)
                 self._fit_diagram(pending)
-                future = worker.submit(render_diagram, source, theme)
+                future = worker.submit(load_diagram, source, theme, self._diagram_fit(pending))
                 self._diagrams[future] = (pending, source)
                 self.destroyed.connect(future.cancel)
                 future.add_done_callback(self._diagram_completion.notify)
@@ -381,27 +406,27 @@ class MarkdownBrowser(QTextBrowser):
         for rect in self._pending_rects([cursor]):
             self.viewport().update(rect.adjusted(-2, -2, 2, 2))
         try:
-            path = future.result()
-            original = self._diagram_originals.get(str(path))
-            if original is None:
-                original = QImage(str(path))
-            if original.isNull():
-                raise ValueError("Mermaid produced an unreadable image.")
+            diagram = future.result()
         # Any failure, not just the expected ones: an exception escaping a
         # Qt slot aborts the whole app under PyQt6
         except Exception as error:
             cursor.insertHtml(f"<i>{html_text.escape(str(error))}</i>"
                               f"<pre>{html_text.escape(source.rstrip())}</pre>")
             return
-        from .mermaid import SCALE
-        image = QTextImageFormat()
-        self._diagram_originals[str(path)] = original
-        size = original.size()
-        image.setProperty(DIAGRAM_FILE, str(path))
-        image.setName(f"mdview-diagram:{len(self._diagram_images)}")
+        file = str(diagram.path)
+        self._diagram_svgs[file] = diagram.svg
+        url = f"mdview-diagram:{len(self._diagram_images)}"
         self._diagram_resources = max(self._diagram_resources, len(self._diagram_images) + 1)
-        image.setProperty(DIAGRAM_WIDTH, size.width() / SCALE)
-        image.setProperty(DIAGRAM_HEIGHT, size.height() / SCALE)
+        picture = diagram.image
+        picture.setDevicePixelRatio(self.viewport().devicePixelRatioF())
+        self.document().addResource(QTextDocument.ResourceType.ImageResource.value,
+                                    QUrl(url), picture)
+        image = QTextImageFormat()
+        image.setName(url)
+        image.setProperty(DIAGRAM_FILE, file)
+        image.setProperty(DIAGRAM_WIDTH, diagram.width)
+        image.setProperty(DIAGRAM_HEIGHT, diagram.height)
+        image.setProperty(DIAGRAM_PIXELS, picture.width())
         image.setProperty(DIAGRAM_SOURCE, source)
         cursor.insertImage(image)
         centred = QTextBlockFormat()
@@ -425,55 +450,110 @@ class MarkdownBrowser(QTextBrowser):
         for placed, _ in self._diagrams.values():
             self._fit_diagram(placed)
 
+    def _diagram_room(self, placed):
+        """The width of the text column where the image placed selects sits."""
+        document = self.document()
+        frame = document.rootFrame().frameFormat()
+        block = placed.block().blockFormat()
+        return max(1, self.viewport().width() - 2 * document.documentMargin()
+                   - frame.leftMargin() - frame.rightMargin()
+                   - 2 * frame.padding() - 2 * frame.border()
+                   - block.leftMargin() - block.rightMargin()
+                   - block.indent() * document.indentWidth())
+
+    def _zoom(self):
+        return (self.font().pointSizeF() / self._base_points
+                if self._base_points else 1.0)
+
+    def _diagram_fit(self, placed):
+        """The zoom, in device pixels, to first draw a diagram at, from its
+        natural size: called on a worker thread, so it reads only values
+        taken now."""
+        room, zoom = self._diagram_room(placed), self._zoom()
+        ratio = self.viewport().devicePixelRatioF()
+        return lambda width, height: min(zoom, room / width) * ratio
+
     def _fit_diagram(self, placed):
         """Size a diagram to the zoom, shrinking it to fit the text column.
 
         Qt's rich text can't scroll a block sideways, so a wide diagram would
         otherwise widen the whole page and scroll every line horizontally.
+        The layout changes at once; a picture of the new size follows when
+        resizing pauses.
         """
         image = placed.charFormat().toImageFormat()
         if not image.isValid():
             return
-        document = self.document()
-        frame = document.rootFrame().frameFormat()
-        block = placed.block().blockFormat()
-        room = (self.viewport().width() - 2 * document.documentMargin()
-                - frame.leftMargin() - frame.rightMargin()
-                - 2 * frame.padding() - 2 * frame.border()
-                - block.leftMargin() - block.rightMargin()
-                - block.indent() * document.indentWidth())
-        zoom = (self.font().pointSizeF() / self._base_points
-                if self._base_points else 1.0)
+        room, zoom = self._diagram_room(placed), self._zoom()
         if image.boolProperty(DIAGRAM_PENDING):
             # The loading card spans the text column at a fixed height
-            width, height = max(room, 1), PENDING_HEIGHT * zoom
-            if abs(image.width() - width) < 0.5 and abs(image.height() - height) < 0.5:
+            width, height = room, PENDING_HEIGHT * zoom
+        else:
+            natural, tall = image.property(DIAGRAM_WIDTH), image.property(DIAGRAM_HEIGHT)
+            if not natural or not tall:
                 return
-            image.setWidth(width)
-            image.setHeight(height)
-            placed.setCharFormat(image)
+            scale = min(zoom, room / natural)
+            width, height = natural * scale, tall * scale
+            if not self._drawn_at(image, self._diagram_pixels(width)):
+                self._redraw_timer.start()
+        if abs(image.width() - width) < 0.5 and abs(image.height() - height) < 0.5:
             return
-        width, height = image.property(DIAGRAM_WIDTH), image.property(DIAGRAM_HEIGHT)
-        if not width or not height:
-            return
-        scale = min(zoom, max(room, 1) / width)
+        image.setWidth(width)
+        image.setHeight(height)
+        placed.setCharFormat(image)
+
+    def _diagram_pixels(self, width):
+        return max(1, round(width * self.viewport().devicePixelRatioF()))
+
+    @staticmethod
+    def _drawn_at(image, pixels):
+        # Within a pixel: resvg rounds sizes its own way
+        return abs(image.intProperty(DIAGRAM_PIXELS) - pixels) <= 1
+
+    def _redraw_diagrams(self):
+        """Draw each diagram whose picture no longer matches its size again.
+
+        Drawing from the SVG at the exact size is sharper than shrinking a
+        large picture, and leaves only the picture on screen in memory.
+        """
+        from .mermaid import draw_image, worker
         ratio = self.viewport().devicePixelRatioF()
-        if (abs(image.width() - width * scale) < 0.5
-                and image.doubleProperty(DIAGRAM_PIXEL_RATIO) == ratio):
+        for placed in self._diagram_images:
+            image = placed.charFormat().toImageFormat()
+            pixels = self._diagram_pixels(image.width())
+            name = image.name()
+            if self._drawn_at(image, pixels) or self._redrawing.get(name) == pixels:
+                continue
+            svg = self._diagram_svgs.get(image.stringProperty(DIAGRAM_FILE))
+            if svg is None:
+                continue
+            future = worker.submit(draw_image, svg, pixels / image.property(DIAGRAM_WIDTH))
+            self._redrawing[name] = pixels
+            self._redraws[future] = (placed, pixels, ratio, self._page)
+            future.add_done_callback(self._redraw_completion.notify)
+
+    def _redraw_ready(self, future):
+        request = self._redraws.pop(future, None)
+        if request is None:
             return
-        # QTextBrowser samples inline images unevenly when it shrinks them.
-        # Filter the original to the target device pixels before Qt paints it.
-        url = QUrl(image.name())
-        original = self._diagram_originals[image.stringProperty(DIAGRAM_FILE)]
-        fitted = original.scaled(max(1, round(width * scale * ratio)),
-                                 max(1, round(height * scale * ratio)),
-                                 Qt.AspectRatioMode.IgnoreAspectRatio,
-                                 Qt.TransformationMode.SmoothTransformation)
-        fitted.setDevicePixelRatio(ratio)
-        document.addResource(QTextDocument.ResourceType.ImageResource.value, url, fitted)
-        image.setProperty(DIAGRAM_PIXEL_RATIO, ratio)
-        image.setWidth(width * scale)
-        image.setHeight(height * scale)
+        placed, pixels, ratio, page = request
+        if page != self._page:
+            return
+        image = placed.charFormat().toImageFormat()
+        name = image.name()
+        if self._redrawing.get(name) == pixels:
+            del self._redrawing[name]
+        try:
+            picture = future.result()
+        except Exception:
+            return  # Keep the stretched picture; an error escaping a slot aborts the app
+        if (not image.isValid() or ratio != self.viewport().devicePixelRatioF()
+                or self._diagram_pixels(image.width()) != pixels):
+            return  # Resized again meanwhile: a newer redraw is coming
+        picture.setDevicePixelRatio(ratio)
+        self.document().addResource(QTextDocument.ResourceType.ImageResource.value,
+                                    QUrl(name), picture)
+        image.setProperty(DIAGRAM_PIXELS, pixels)
         placed.setCharFormat(image)
 
     def contextMenuEvent(self, event):
@@ -800,8 +880,13 @@ class MarkdownBrowser(QTextBrowser):
         It is drawn on a transparent background, so it gets the page colour:
         light dark-theme text would vanish if pasted onto a white page.
         """
-        picture = self._diagram_originals.get(image.stringProperty(DIAGRAM_FILE))
-        if picture is None or picture.isNull():
+        from .mermaid import SCALE, draw_image
+        svg = self._diagram_svgs.get(image.stringProperty(DIAGRAM_FILE))
+        if svg is None:
+            return False
+        try:
+            picture = draw_image(svg, SCALE)
+        except Exception:
             return False
         background = self.table_colors[0] if self.table_colors else QColor("#ffffff")
         flat = QImage(picture.size(), QImage.Format.Format_ARGB32)

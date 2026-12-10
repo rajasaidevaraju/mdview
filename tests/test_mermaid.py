@@ -20,6 +20,30 @@ def preview(source, dark=False):
     return convert_markdown(source, "", "", "", dark)
 
 
+def diagram_svg(width, height, fill="red"):
+    return (f'<svg xmlns="http://www.w3.org/2000/svg" width="100%" '
+            f'viewBox="0 0 {width} {height}">'
+            f'<rect width="{width}" height="{height}" fill="{fill}"/></svg>')
+
+
+def loaded(width, height, fill="red", name="diagram.svg"):
+    """A finished diagram job, as the worker hands it to the browser."""
+    from mdview.mermaid import Diagram, draw_image
+    svg = diagram_svg(width, height, fill)
+    done = Future()
+    done.set_result(Diagram(Path(name), svg, width, height, draw_image(svg, 1)))
+    return done
+
+
+def pump(app, until, seconds=5):
+    import time
+    deadline = time.time() + seconds
+    while not until() and time.time() < deadline:
+        app.processEvents()
+        time.sleep(0.01)
+    return until()
+
+
 class MermaidTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -47,13 +71,13 @@ class MermaidTests(unittest.TestCase):
 
     def test_cache_reuse_and_theme(self):
         from mdview import mermaid
-        from PyQt6.QtGui import QImage
 
         with TemporaryDirectory() as cache, \
                 patch("mdview.mermaid.QStandardPaths.writableLocation", return_value=cache), \
                 patch("mdview.mermaid.render_svg", wraps=mermaid.render_svg) as layout:
             light = render_diagram("graph TD\n  A --> B", "default")
-            self.assertFalse(QImage(str(light)).isNull())
+            self.assertEqual(light.suffix, ".svg")
+            self.assertGreater(mermaid.natural_size(light.read_text())[0], 0)
             self.assertEqual(light, render_diagram("graph TD\n  A --> B", "default"))
             self.assertNotEqual(light, render_diagram("graph TD\n  A --> B", "dark"))
             self.assertEqual(layout.call_count, 2)
@@ -101,7 +125,6 @@ class MermaidTests(unittest.TestCase):
         with TemporaryDirectory() as cache, \
                 patch("mdview.mermaid.QStandardPaths.writableLocation", return_value=cache), \
                 patch("mdview.mermaid.render_svg", side_effect=layout) as render, \
-                patch("mdview.mermaid.draw_png", return_value=b"png"), \
                 ThreadPoolExecutor(4) as workers:
             paths = list(workers.map(preview_diagram, range(4)))
             self.assertEqual(len(set(paths)), 1)
@@ -128,66 +151,78 @@ class MermaidTests(unittest.TestCase):
         self.assertEqual(browser.toPlainText(), "browser crashed\ngraph TD")
 
     def test_wide_diagram_fits_the_window(self):
-        from PyQt6.QtGui import QColor, QImage
         from mdview.styles import markdown_css
         from mdview.theme import theme_colors
 
-        with TemporaryDirectory() as folder:
-            path = Path(folder) / "wide.png"
-            image = QImage(1600, 400, QImage.Format.Format_ARGB32)
-            image.fill(QColor("red"))
-            image.save(str(path))
-            done = Future()
-            done.set_result(path)
-            css = markdown_css(theme_colors(False), False)
-            browser = MarkdownBrowser()
-            browser.resize(800, 600)
-            browser.show()
-            with patch("mdview.mermaid.worker.submit", return_value=done):
-                browser.setHtml(convert_markdown("```mermaid\ngraph LR\n```", css, "", ""))
-            self.app.processEvents()
-            from mdview.mermaid import SCALE
-            self.assertEqual(browser.horizontalScrollBar().maximum(), 0)
-            shrunk = browser._diagram_images[0].charFormat().toImageFormat()
-            self.assertLess(shrunk.width(), 1600 / SCALE)
-            # The reading column stops growing at its maximum width, which
-            # is wider than this diagram
-            browser.resize(3000, 600)
-            self.app.processEvents()
-            fitted = browser._diagram_images[0].charFormat().toImageFormat()
-            self.assertEqual(fitted.width(), 1600 / SCALE)  # natural size, at most
-            browser.close()
+        css = markdown_css(theme_colors(False), False)
+        browser = MarkdownBrowser()
+        browser.resize(800, 600)
+        browser.show()
+        with patch("mdview.mermaid.worker.submit", return_value=loaded(800, 200)):
+            browser.setHtml(convert_markdown("```mermaid\ngraph LR\n```", css, "", ""))
+        self.app.processEvents()
+        self.assertEqual(browser.horizontalScrollBar().maximum(), 0)
+        shrunk = browser._diagram_images[0].charFormat().toImageFormat()
+        self.assertLess(shrunk.width(), 800)
+        # The reading column stops growing at its maximum width, which
+        # is wider than this diagram
+        browser.resize(3000, 600)
+        self.app.processEvents()
+        fitted = browser._diagram_images[0].charFormat().toImageFormat()
+        self.assertEqual(fitted.width(), 800)  # natural size, at most
+        browser.close()
 
     def test_diagram_follows_zoom(self):
         from PyQt6.QtCore import QSettings
-        from PyQt6.QtGui import QColor, QImage
 
         with TemporaryDirectory() as folder:
-            path = Path(folder) / "small.png"
-            image = QImage(600, 300, QImage.Format.Format_ARGB32)
-            image.fill(QColor("red"))
-            image.save(str(path))
-            done = Future()
-            done.set_result(path)
             settings = QSettings(str(Path(folder) / "s.ini"), QSettings.Format.IniFormat)
             browser = MarkdownBrowser(str(Path(folder) / "doc.md"), settings=settings)
             browser.resize(1200, 800)
             browser.show()
-            with patch("mdview.mermaid.worker.submit", return_value=done):
+            with patch("mdview.mermaid.worker.submit", return_value=loaded(300, 150)):
                 browser.setHtml(preview("```mermaid\ngraph LR\n```"))
             self.app.processEvents()
 
             def width():
                 return browser._diagram_images[0].charFormat().toImageFormat().width()
 
-            from mdview.mermaid import SCALE
-            natural = 600 / SCALE
-            self.assertEqual(width(), natural)
+            self.assertEqual(width(), 300)
             browser.zoomIn(4)
-            self.assertGreater(width(), natural)
+            self.assertGreater(width(), 300)
             browser.zoomOut(4)
-            self.assertEqual(width(), natural)
+            self.assertEqual(width(), 300)
             browser.close()
+
+    def test_resized_diagram_is_drawn_again_once_resizing_pauses(self):
+        from PyQt6.QtCore import QUrl
+        from PyQt6.QtGui import QImage, QTextDocument
+        from mdview import mermaid
+
+        browser = MarkdownBrowser()
+        browser.resize(1600, 600)
+        browser.show()
+        with patch("mdview.mermaid.worker.submit", return_value=loaded(800, 200)):
+            browser.setHtml(preview("```mermaid\ngraph LR\n```"))
+        self.app.processEvents()
+
+        def picture_width():
+            picture = browser.document().resource(
+                QTextDocument.ResourceType.ImageResource.value, QUrl("mdview-diagram:0"))
+            return QImage(picture).width()
+
+        self.assertEqual(picture_width(), 800)  # Drawn at its size from the start
+        with patch("mdview.mermaid.worker.submit", wraps=mermaid.worker.submit) as submit:
+            for width in range(700, 500, -20):
+                browser.resize(width, 600)
+                self.app.processEvents()
+            shown = browser._diagram_images[0].charFormat().toImageFormat().width()
+            self.assertLess(shown, 600)  # The layout follows at once
+            self.assertEqual(submit.call_count, 0)  # The drawing waits
+            target = browser._diagram_pixels(shown)
+            self.assertTrue(pump(self.app, lambda: abs(picture_width() - target) <= 1))
+            self.assertEqual(submit.call_count, 1)
+        browser.close()
 
     def test_loading_card_until_diagram_arrives(self):
         pending = Future()
@@ -207,33 +242,26 @@ class MermaidTests(unittest.TestCase):
         browser.close()
 
     def test_copy_diagram_image_and_source(self):
-        from PyQt6.QtGui import QColor, QImage
+        from PyQt6.QtGui import QColor
+        from mdview.mermaid import SCALE
 
-        with TemporaryDirectory() as folder:
-            path = Path(folder) / "diagram.png"
-            image = QImage(300, 150, QImage.Format.Format_ARGB32)
-            image.fill(Qt.GlobalColor.transparent)
-            image.save(str(path))
-            done = Future()
-            done.set_result(path)
-            browser = MarkdownBrowser()
-            browser.resize(800, 600)
-            browser.apply_table_colors("#1f1f1f", "#3c3c3c")
-            browser.show()
-            with patch("mdview.mermaid.worker.submit", return_value=done):
-                browser.setHtml(preview("text\n\n```mermaid\ngraph TD\n```"))
-            self.app.processEvents()
-            rect = browser._image_rect(browser._diagram_images[0])
-            self.assertIsNone(browser.diagram_at(rect.topLeft() - QPoint(5, 5)))
-            diagram = browser.diagram_at(rect.center())
-            self.assertEqual(diagram.stringProperty(DIAGRAM_SOURCE), "graph TD\n")
-            path.unlink()  # The disk cache may evict an open diagram.
-            self.assertTrue(browser.copy_diagram_image(diagram))
-            copied = QApplication.clipboard().image()
-            self.assertEqual(copied.size(), image.size())  # full resolution
-            # The transparent background is filled with the page colour
-            self.assertEqual(copied.pixelColor(0, 0), QColor("#1f1f1f"))
-            browser.close()
+        browser = MarkdownBrowser()
+        browser.resize(800, 600)
+        browser.apply_table_colors("#1f1f1f", "#3c3c3c")
+        browser.show()
+        with patch("mdview.mermaid.worker.submit", return_value=loaded(150, 75, "none")):
+            browser.setHtml(preview("text\n\n```mermaid\ngraph TD\n```"))
+        self.app.processEvents()
+        rect = browser._image_rect(browser._diagram_images[0])
+        self.assertIsNone(browser.diagram_at(rect.topLeft() - QPoint(5, 5)))
+        diagram = browser.diagram_at(rect.center())
+        self.assertEqual(diagram.stringProperty(DIAGRAM_SOURCE), "graph TD\n")
+        self.assertTrue(browser.copy_diagram_image(diagram))
+        copied = QApplication.clipboard().image()
+        self.assertEqual((copied.width(), copied.height()), (150 * SCALE, 75 * SCALE))
+        # The transparent background is filled with the page colour
+        self.assertEqual(copied.pixelColor(0, 0), QColor("#1f1f1f"))
+        browser.close()
 
     def test_cache_drops_least_recently_used(self):
         import time
@@ -255,29 +283,22 @@ class MermaidTests(unittest.TestCase):
         from PyQt6.QtGui import QImage, QTextDocument
         from PyQt6.QtCore import QUrl
 
-        with TemporaryDirectory() as folder:
-            path = Path(folder) / "diagram.png"
-            picture = QImage(400, 200, QImage.Format.Format_ARGB32)
-            picture.fill(Qt.GlobalColor.red)
-            picture.save(str(path))
-            browser = MarkdownBrowser()
-            browser.resize(800, 600)
-            browser.show()
-            for _ in range(3):
-                done = Future()
-                done.set_result(path)
-                with patch("mdview.mermaid.worker.submit", return_value=done):
-                    browser.setHtml(preview("```mermaid\ngraph TD\n```"))
-                self.app.processEvents()
-            names = {placed.charFormat().toImageFormat().name()
-                     for placed in browser._diagram_images}
-            self.assertEqual(names, {"mdview-diagram:0"})
-            with patch("mdview.mermaid.worker.submit", return_value=Future()):
-                browser.setHtml(preview("no diagrams"))
-            left = browser.document().resource(
-                QTextDocument.ResourceType.ImageResource.value, QUrl("mdview-diagram:0"))
-            self.assertTrue(left is None or QImage(left).isNull())
-            browser.close()
+        browser = MarkdownBrowser()
+        browser.resize(800, 600)
+        browser.show()
+        for _ in range(3):
+            with patch("mdview.mermaid.worker.submit", return_value=loaded(400, 200)):
+                browser.setHtml(preview("```mermaid\ngraph TD\n```"))
+            self.app.processEvents()
+        names = {placed.charFormat().toImageFormat().name()
+                 for placed in browser._diagram_images}
+        self.assertEqual(names, {"mdview-diagram:0"})
+        with patch("mdview.mermaid.worker.submit", return_value=Future()):
+            browser.setHtml(preview("no diagrams"))
+        left = browser.document().resource(
+            QTextDocument.ResourceType.ImageResource.value, QUrl("mdview-diagram:0"))
+        self.assertTrue(left is None or QImage(left).isNull())
+        browser.close()
 
     def test_drawing_works_without_worker_processes(self):
         from mdview import mermaid
@@ -319,16 +340,27 @@ class MermaidTests(unittest.TestCase):
             self.assertTrue(mermaid.draw_png(svg).startswith(b"\x89PNG"))
             self.assertTrue(mermaid._processes_failed)
 
-    def test_warm_up_skips_a_page_whose_diagrams_are_cached(self):
+    def test_warm_up_skips_layout_for_cached_diagrams(self):
         from mdview import mermaid
         page = "# Doc\n\n```mermaid\nflowchart LR\n  a --> b\n```\n"
         with TemporaryDirectory() as cache, \
                 patch("mdview.mermaid.QStandardPaths.writableLocation", return_value=cache), \
+                patch("mdview.mermaid._engine_instance", None), \
+                patch("mdview.mermaid._pool", None), \
+                patch("mdview.mermaid._processes_failed", False), \
                 patch("mdview.mermaid.worker.submit") as submit:
+            mermaid.warm_up("# No diagrams", "dark")
+            submit.assert_not_called()
             mermaid.warm_up(page, "dark")
-            self.assertEqual(submit.call_count, 1)  # Not drawn yet: start the workers
+            submit.assert_called_once_with(mermaid._warm, True)  # Not laid out yet
             path = mermaid.cache_path("flowchart LR\n  a --> b\n", "dark")
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(b"png")
+            path.write_text("<svg/>")
+            submit.reset_mock()
             mermaid.warm_up(page, "dark")
-            self.assertEqual(submit.call_count, 1)  # All cached: nothing to start
+            # Cached: only the drawing processes are needed
+            submit.assert_called_once_with(mermaid._warm, False)
+            submit.reset_mock()
+            with patch("mdview.mermaid._pool", object()):
+                mermaid.warm_up(page, "dark")
+            submit.assert_not_called()  # Cached and the processes are running
