@@ -40,22 +40,44 @@ def markdown_converter():
         import markdown
         from markdown.extensions.codehilite import CodeHiliteExtension
         from markdown.extensions.extra import ExtraExtension
-        from markdown.extensions.fenced_code import FencedCodeExtension
+        from markdown.extensions.fenced_code import FencedBlockPreprocessor, FencedCodeExtension
+        from markdown.preprocessors import Preprocessor
         from markdown.extensions.nl2br import Nl2BrExtension
         from markdown.extensions.tables import TableExtension
         from markdown.extensions.toc import TocExtension
+
+        class MermaidFences(Preprocessor):
+            def run(self, lines):
+                source = "\n".join(lines)
+                if "mermaid" not in source.lower():
+                    return lines
+
+                def diagram(match):
+                    if (match["lang"] or "").lower() != "mermaid":
+                        return match[0]
+                    code = html.escape(match["code"])
+                    block = f'<pre data-mdview-mermaid="{self.md.diagram_theme}">{code}</pre>'
+                    return "\n" + self.md.htmlStash.store(block) + "\n"
+
+                # Match whole fences so Mermaid examples inside longer code
+                # fences remain ordinary code.
+                return FencedBlockPreprocessor.FENCED_BLOCK_RE.sub(diagram, source).split("\n")
 
         # Instances rather than names: a name makes Markdown scan every
         # installed package's entry points for it first (~30 ms)
         _converters.markdown = markdown.Markdown(extensions=[
             FencedCodeExtension(), CodeHiliteExtension(), TableExtension(),
             TocExtension(), ExtraExtension(), Nl2BrExtension()])
+        _converters.markdown.preprocessors.register(MermaidFences(_converters.markdown),
+                                                    "mermaid_fences", 26)
     return _converters.markdown
 
 
-def convert_markdown(source, css, row_color, code_color):
+def convert_markdown(source, css, row_color, code_color, is_dark=False):
     try:
-        body = markdown_converter().reset().convert(source)
+        converter = markdown_converter().reset()
+        converter.diagram_theme = "dark" if is_dark else "default"
+        body = converter.convert(source)
         body = style_copy_links(shade_table_rows(body, row_color), code_color)
     except Exception as error:
         body = (f"<h1>Error rendering markdown</h1><p>{html.escape(str(error))}</p>"

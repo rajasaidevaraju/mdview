@@ -31,6 +31,27 @@ source venv/bin/activate
 pip install -r requirements.txt
 ```
 
+### Optional Mermaid diagrams
+
+Install the Mermaid CLI with Node.js and ensure `mmdc` is on MdView's launch
+`PATH`. The CLI uses Puppeteer and requires a compatible Chrome installation.
+
+```bash
+npm install -g @mermaid-js/mermaid-cli
+```
+
+Use a fenced Mermaid block in any Markdown document:
+
+```mermaid
+flowchart LR
+    A[Open document] --> B[Preview diagram]
+```
+
+MdView renders diagrams locally in the background and caches PNGs by source and
+theme. If the CLI is unavailable or a diagram fails, the preview shows its source
+and a diagnostic. For CLI and browser setup, see the
+[Mermaid CLI documentation](https://github.com/mermaid-js/mermaid-cli).
+
 ### 2. Ubuntu Desktop Integration
 To add MdView to your app menu, run this from the project folder (after step 1):
 

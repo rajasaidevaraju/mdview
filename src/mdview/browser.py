@@ -1,12 +1,15 @@
 """The rendered-markdown view, with click-to-copy for inline code."""
 
+import html as html_text
 import os
+import re
+from uuid import uuid4
 from urllib.parse import quote
 
 from PyQt6.QtCore import QEvent, QObject, pyqtSignal, QRect, QRectF, Qt, QTimer, QUrl
-from PyQt6.QtGui import (QBrush, QColor, QDesktopServices, QIcon, QKeySequence, QPainter,
+from PyQt6.QtGui import (QBrush, QColor, QDesktopServices, QIcon, QImageReader, QKeySequence, QPainter,
                          QPainterPath, QPen, QTextCursor, QTextDocument,
-                         QTextFormat, QTextTable)
+                         QTextFormat, QTextImageFormat, QTextTable)
 from PyQt6.QtWidgets import QApplication, QTextBrowser, QToolTip
 
 from .context_menu import ContextMenu
@@ -20,6 +23,8 @@ from .zoom import WheelZoom, clamp_points
 # of navigating, so a document can show one string and copy another:
 #     [`configuration`](<copy:npm run migrate configuration>)
 COPY_SCHEME = "copy:"
+
+DIAGRAM_BLOCK = re.compile(r'<pre data-mdview-mermaid="(dark|default)">(.*?)</pre>', re.DOTALL)
 
 # The hover chip is painted, not applied as a character format: Qt's text
 # formats can only fill a plain rectangle, and recolouring the text itself
@@ -68,6 +73,10 @@ class MarkdownBrowser(QTextBrowser):
         self.mtime = None
         self._pending = None
         self._queued_render = None
+        self._diagrams = {}
+        self._diagram_completion = _RenderCompletion()
+        self._diagram_completion.finished.connect(
+            self._diagram_ready, Qt.ConnectionType.QueuedConnection)
         self._load_timer = QTimer(self)
         self._completion = _RenderCompletion()
         self._completion.finished.connect(self._on_render_done, Qt.ConnectionType.QueuedConnection)
@@ -258,8 +267,56 @@ class MarkdownBrowser(QTextBrowser):
         self._clear_hover()
         self._span_cache = None
         self._restore_zoom()
+        for future in self._diagrams:
+            self.destroyed.disconnect(future.cancel)
+            future.cancel()
+        self._diagrams.clear()
+        placeholders = {}
+
+        def placeholder(match):
+            marker = uuid4().hex
+            placeholders[marker] = (html_text.unescape(match[2]), match[1])
+            return f"<p>{marker}</p>"
+
+        if 'data-mdview-mermaid=' in html:
+            html = DIAGRAM_BLOCK.sub(placeholder, html)
         super().setHtml(html)
         self._color_list_markers()
+        if placeholders:
+            from .mermaid import render_diagram, worker
+            for marker, (source, theme) in placeholders.items():
+                cursor = self.document().find(marker)
+                if cursor.isNull():
+                    continue
+                cursor.insertText("Rendering Mermaid diagram…")
+                future = worker.submit(render_diagram, source, theme)
+                self._diagrams[future] = (cursor.block(), source)
+                self.destroyed.connect(future.cancel)
+                future.add_done_callback(self._diagram_completion.notify)
+
+    def _diagram_ready(self, future):
+        pending = self._diagrams.pop(future, None)
+        if pending is None:
+            return  # The document or theme changed while the CLI was running.
+        self.destroyed.disconnect(future.cancel)
+        block, source = pending
+        cursor = QTextCursor(block)
+        cursor.movePosition(QTextCursor.MoveOperation.EndOfBlock, QTextCursor.MoveMode.KeepAnchor)
+        try:
+            path = future.result()
+            size = QImageReader(str(path)).size()
+            if not size.isValid():
+                raise ValueError("Mermaid CLI produced an unreadable image.")
+        except (OSError, ValueError) as error:
+            cursor.insertHtml(f"<i>{html_text.escape(str(error))}</i>"
+                              f"<pre>{html_text.escape(source.rstrip())}</pre>")
+            return
+        from .mermaid import SCALE
+        image = QTextImageFormat()
+        image.setName(QUrl.fromLocalFile(str(path)).toString())
+        image.setWidth(size.width() / SCALE)
+        image.setHeight(size.height() / SCALE)
+        cursor.insertImage(image)
 
     def contextMenuEvent(self, event):
         self.finish_loading()

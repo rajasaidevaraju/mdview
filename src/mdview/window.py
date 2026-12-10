@@ -1397,7 +1397,7 @@ class MarkdownViewer(QMainWindow):
         return convert_markdown(md_content, *self.render_options())
 
     def render_options(self):
-        return self.get_html_style(), self.colors['table_row_even'], self.colors['code_text']
+        return self.get_html_style(), self.colors['table_row_even'], self.colors['code_text'], self.is_dark
 
     def get_html_style(self):
         if self._html_style is None:
