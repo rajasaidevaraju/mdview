@@ -2,6 +2,7 @@
 
 from PyQt6.QtGui import QColor
 
+from .floating import SHADOW
 from .fonts import mono_stack, ui_stack
 from .theme import theme_colors
 
@@ -290,17 +291,21 @@ def app_stylesheet(colors, is_dark):
             image: none;
         }}
 
-        /* Drawn like the theme dropdown: a rounded panel of rounded rows */
+        /* A floating card of rounded rows, like the toasts */
         QMenu {{
-            background-color: {colors['bg_tab_pane']};
-            border: 1px solid {colors['border']};
+            background-color: {colors['popup_bg']};
+            border: 1px solid {colors['popup_border']};
             border-radius: 8px;
             color: {colors['text_main']};
-            padding: 4px;
+            padding: 5px;
             font-size: 13px;
         }}
+        /* Transparent room for the shadow ContextMenu paints */
+        QMenu#contextMenu {{
+            margin: {SHADOW}px;
+        }}
         QMenu::item {{
-            padding: 6px 18px 6px 10px;
+            padding: 6px 14px 6px 10px;
             border-radius: 5px;
             min-height: 18px;
         }}
@@ -308,7 +313,7 @@ def app_stylesheet(colors, is_dark):
             padding-left: 10px;
         }}
         QMenu::item:selected {{
-            background-color: {colors['btn_hover']};
+            background-color: {colors['popup_hover']};
             color: {colors['text_main']};
         }}
         QMenu::item:disabled {{
@@ -321,8 +326,8 @@ def app_stylesheet(colors, is_dark):
         }}
         QMenu::separator {{
             height: 1px;
-            background: {colors['border']};
-            margin: 4px 6px;
+            background: {colors['popup_border']};
+            margin: 5px 8px;
         }}
         QTextBrowser {{
             selection-background-color: {colors['selection_bg']};

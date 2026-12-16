@@ -4,6 +4,7 @@ from PyQt6.QtCore import QRect, QSize, Qt, pyqtSignal
 from PyQt6.QtGui import QColor, QFont, QKeySequence, QPainter, QTextCursor
 from PyQt6.QtWidgets import QFrame, QPlainTextEdit, QWidget
 
+from .context_menu import show_standard_menu
 from .fonts import EDITOR_POINT_SIZE, mono_family
 from .zoom import WheelZoom, clamp_points
 
@@ -66,6 +67,10 @@ class MarkdownEditor(QPlainTextEdit):
         self.updateRequest.connect(self._update_line_numbers)
         self.cursorPositionChanged.connect(self._line_numbers.update)
         self._update_line_number_width()
+
+    def contextMenuEvent(self, event):
+        show_standard_menu(self, self.createStandardContextMenu(event.pos()),
+                           event.globalPos())
 
     def _set_font(self, font):
         self.setFont(font)

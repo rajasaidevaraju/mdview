@@ -16,7 +16,7 @@ from PyQt6.QtWidgets import (QApplication, QFileDialog, QGraphicsOpacityEffect,
 from .archive import ArchiveStore
 from .archive_panel import ArchiveDrawer, ArchiveStrip
 from .browser import zoom_key
-from .context_menu import ContextMenu
+from .context_menu import ContextMenu, restyle_text_field_menus
 from .dialogs import (CANCEL, DISCARD, ERROR, INFO, SAVE, ask_archive, ask_save_conflict,
                       ask_convert_to_utf8, ask_rename, ask_save_changes, ask_save_name,
                       show_message)
@@ -27,8 +27,9 @@ from .render import convert_markdown, opening_passage, warm_up
 from .scroll_sync import (editor_anchor, scroll_editor_to_line,
                           scroll_view_to_line, view_top_line)
 from .search import SearchBar
-from .shortcuts import (ARCHIVE_SHORTCUT, DRAWER_SHORTCUT, RENAME_SHORTCUT,
-                        SHORTCUTS_SHORTCUT, register_shortcuts, show_shortcuts)
+from .shortcuts import (ARCHIVE_SHORTCUT, COPY_FOLDER_SHORTCUT, DRAWER_SHORTCUT,
+                        RENAME_SHORTCUT, SHORTCUTS_SHORTCUT, register_shortcuts,
+                        show_shortcuts)
 from .styles import (app_stylesheet,
                      markdown_css, tooltip_stylesheet)
 from .tab_strip import ScrollingTabBar, TabOverflowControls
@@ -79,6 +80,7 @@ class MarkdownViewer(QMainWindow):
         With `load_after_paint`, the documents are loaded once the window is
         on screen, so it appears without waiting for the first render."""
         super().__init__()
+        restyle_text_field_menus()
         self.single_file = os.path.abspath(single_file) if single_file else None
         if self.single_file:
             docs_path = os.path.dirname(self.single_file)
@@ -171,6 +173,8 @@ class MarkdownViewer(QMainWindow):
         self.folder_btn = QPushButton(" Folder")
         self.folder_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.folder_btn.clicked.connect(self.choose_folder)
+        self.folder_btn.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.folder_btn.customContextMenuRequested.connect(self.show_folder_menu)
         self.folder_action = self.toolbar.addWidget(self.folder_btn)
 
         self.search_bar = SearchBar(self.current_view)
@@ -191,6 +195,7 @@ class MarkdownViewer(QMainWindow):
         self.tabs.tabBar().setCursor(Qt.CursorShape.PointingHandCursor)
         self.tabs.tabBar().setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.tabs.tabBar().customContextMenuRequested.connect(self.show_tab_menu)
+        self.tabs.tabBar().tooltip_provider = self.tab_hover_text
 
         # The drawer is a peer of the tabs rather than an overlay, so reading an
         # archived document never hides the document you were already reading
@@ -292,10 +297,33 @@ class MarkdownViewer(QMainWindow):
         for shortcut in self.document_shortcuts:
             shortcut.setEnabled(has_folder)
         self.folder_btn.setToolTip(
-            f"Docs folder: {self.docs_path}\nClick to open another folder"
+            f"Docs folder: {self.docs_path}\nClick to open another folder, "
+            f"right-click to copy its path ({COPY_FOLDER_SHORTCUT})"
             if has_folder else "Choose the folder with your markdown documents")
         self.terminal_btn.setToolTip(f"Open a terminal in {self.project_path}"
                                      if has_folder else "")
+
+    def show_folder_menu(self, position):
+        menu = ContextMenu(self)
+        muted = self.is_dark and '#9aa5b1' or '#5d6d7e'
+        copy = menu.addAction(f"Copy folder path\t{COPY_FOLDER_SHORTCUT}")
+        copy.setIcon(svg_icon("copy", muted, 15))
+        copy.setEnabled(bool(self.docs_path))
+        copy.triggered.connect(self.copy_folder_path)
+        other = menu.addAction("Open another folder…")
+        other.setIcon(svg_icon("folder", muted, 15))
+        other.triggered.connect(self.choose_folder)
+        menu.exec(self.folder_btn.mapToGlobal(position))
+
+    def copy_folder_path(self):
+        if not self.docs_path:
+            return
+        QApplication.clipboard().setText(self.docs_path)
+        # Under the Folder button, or the Terminal one when a single file
+        # hides it: both are about the folder
+        button = self.folder_btn if self.folder_btn.isVisible() else self.terminal_btn
+        anchor = button.mapTo(self, button.rect().bottomLeft())
+        show_toast(self, "Folder path copied", anchor, below=True)
 
     def choose_folder(self):
         """Ask for a docs folder, remember it, and open it."""
@@ -515,6 +543,12 @@ class MarkdownViewer(QMainWindow):
         if isinstance(widget, DocumentTab):
             return widget.title
         return self.tabs.tabText(index)
+
+    def tab_hover_text(self, index):
+        widget = self.tabs.widget(index)
+        if isinstance(widget, DocumentTab):
+            return widget.hover_text()
+        return self.tabs.tabToolTip(index)
 
     def on_tab_changed(self, index):
         self.save_last_tab(index)

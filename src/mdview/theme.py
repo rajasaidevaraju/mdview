@@ -44,6 +44,10 @@ def theme_colors(is_dark):
             'table_border': '#3c3c3c', 'table_header_text': '#cccccc',
             'tab_hover_bg': '#2a2d2e', 'scrollbar': '#424242', 'scrollbar_hover': '#4f4f4f',
             'tooltip_bg': '#202020', 'tooltip_border': '#454545',
+            # Menus and toasts float over the document, so they sit a shade
+            # above it, with dimmer shortcut hints
+            'popup_bg': '#2b2b2b', 'popup_border': '#3f3f3f', 'popup_hover': '#3a3a3a',
+            'popup_shortcut': '#8b8b8b',
             'selection_bg': '#04395e',
             'tab_selected_bg': '#04395e', 'tab_selected_text': '#ffffff',
         }
@@ -70,6 +74,8 @@ def theme_colors(is_dark):
             'table_border': '#e5e5e5', 'table_header_text': '#3b3b3b',
             'tab_hover_bg': '#f2f2f2', 'scrollbar': '#c1c1c1', 'scrollbar_hover': '#929292',
             'tooltip_bg': '#f8f8f8', 'tooltip_border': '#c8c8c8',
+            'popup_bg': '#ffffff', 'popup_border': '#dcdcdc', 'popup_hover': '#efefef',
+            'popup_shortcut': '#8a8a8a',
             # Menu/list highlight: the accent, so white selected text stays legible
             'selection_bg': '#005fb8',
             # The current tab: a pale wash of the accent, as dark mode's tab

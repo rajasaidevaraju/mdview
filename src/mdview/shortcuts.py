@@ -14,6 +14,7 @@ from .icons import svg_icon, svg_pixmap
 from .styles import primary_button_style
 
 ARCHIVE_SHORTCUT = "Ctrl+Shift+A"
+COPY_FOLDER_SHORTCUT = "Ctrl+Shift+C"
 DRAWER_SHORTCUT = "Ctrl+Shift+B"
 RENAME_SHORTCUT = "Ctrl+R"
 TAB_NUMBER_KEYS = "Ctrl+1–9"
@@ -50,6 +51,7 @@ SHORTCUTS = [
     ("View", ("Ctrl++", "Ctrl+="), "Zoom in", "zoom_in"),
     ("View", ("Ctrl+-",), "Zoom out", "zoom_out"),
 
+    ("App", (COPY_FOLDER_SHORTCUT,), "Copy the docs folder path", "copy_folder_path"),
     ("App", (SHORTCUTS_SHORTCUT,), "Keyboard shortcuts", "show_shortcuts"),
     ("App", ("Ctrl+Q",), "Quit", "close"),
 ]

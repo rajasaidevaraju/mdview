@@ -9,7 +9,8 @@ every tab sit at the end of the strip, shown only while the tabs overflow.
 
 from PyQt6.QtCore import QEvent, QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QLinearGradient, QPainter
-from PyQt6.QtWidgets import QApplication, QHBoxLayout, QTabBar, QToolButton, QWidget
+from PyQt6.QtWidgets import (QApplication, QHBoxLayout, QTabBar, QToolButton, QToolTip,
+                             QWidget)
 
 from .context_menu import ContextMenu
 from .icons import svg_icon
@@ -31,6 +32,9 @@ class ScrollingTabBar(QTabBar):
         super().__init__(parent)
         self._fade_color = QColor(0, 0, 0)
         self._wheel_rest = 0
+        # index -> tooltip text, asked at hover time so it is never stale;
+        # None falls back to each tab's own tabToolTip
+        self.tooltip_provider = None
         # Qt reports layout changes in bursts; settle once per event loop turn
         self._notify = QTimer(self)
         self._notify.setSingleShot(True)
@@ -72,6 +76,11 @@ class ScrollingTabBar(QTabBar):
             button.click()
         self._schedule_notify()
 
+    def tab_tooltip(self, index):
+        if self.tooltip_provider is not None:
+            return self.tooltip_provider(index)
+        return self.tabToolTip(index)
+
     def overflowing(self):
         """Whether the tabs need more room than the whole tab widget offers.
 
@@ -85,6 +94,19 @@ class ScrollingTabBar(QTabBar):
         return needed > available
 
     # --- Events ---
+
+    def event(self, event):
+        if event.type() == QEvent.Type.ToolTip and self.tooltip_provider is not None:
+            index = self.tabAt(event.pos())
+            text = self.tab_tooltip(index) if index >= 0 else ""
+            if text:
+                # Tied to the tab's rect, so moving onto the next tab asks again
+                QToolTip.showText(event.globalPos(), text, self, self.tabRect(index))
+            else:
+                QToolTip.hideText()
+                event.ignore()
+            return True
+        return super().event(event)
 
     def wheelEvent(self, event):
         if self.count() == 0:
@@ -245,7 +267,7 @@ class TabOverflowControls(QWidget):
         current = self.tabs.currentIndex()
         for index in range(self.tabs.count()):
             action = menu.addAction(self.tabs.tabText(index))
-            tooltip = self.tabs.tabToolTip(index)
+            tooltip = self.bar.tab_tooltip(index)
             if tooltip:
                 action.setToolTip(tooltip)
             if index == current and check is not None:
@@ -253,5 +275,5 @@ class TabOverflowControls(QWidget):
             action.triggered.connect(lambda _, i=index: self.tabs.setCurrentIndex(i))
         # Right-aligned under the button, so it opens toward the window
         anchor = self.list_btn.mapToGlobal(self.list_btn.rect().bottomRight())
-        anchor.setX(anchor.x() - menu.sizeHint().width())
+        anchor.setX(anchor.x() - menu.card_width())
         menu.exec(anchor)

@@ -1,6 +1,6 @@
 """One open document: its rendered view and its raw-markdown editor."""
 
-from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtCore import QDate, QFileInfo, QLocale, Qt, pyqtSignal
 from PyQt6.QtGui import QTextCursor
 from PyQt6.QtWidgets import QStackedLayout, QWidget
 
@@ -119,6 +119,23 @@ class DocumentTab(QWidget):
             self._dirty = dirty
             self.dirty_changed.emit()
 
+    def hover_text(self):
+        """When the file was created and last changed, for the tab's tooltip."""
+        if self.file_path is None:
+            return "Not saved yet"
+        info = QFileInfo(self.file_path)
+        if not info.exists():
+            return ""
+        lines = []
+        # Not every filesystem records a creation time
+        created = info.birthTime()
+        if created.isValid():
+            lines.append(f"Created: {friendly_time(created)}")
+        lines.append(f"Last updated: {friendly_time(info.lastModified())}")
+        if self._dirty:
+            lines.append("Unsaved changes")
+        return "\n".join(lines)
+
     def is_dirty(self):
         return self._dirty
 
@@ -175,6 +192,21 @@ class DocumentTab(QWidget):
             self.mark_clean(editor.toPlainText())
         finally:
             self._loading = False
+
+
+def friendly_time(moment):
+    """'Today, 14:32', 'Yesterday, 09:10' or '12 Dec 2026, 14:32'."""
+    moment = moment.toLocalTime()
+    locale = QLocale.system()
+    time = locale.toString(moment.time(), QLocale.FormatType.ShortFormat)
+    days_ago = moment.date().daysTo(QDate.currentDate())
+    if days_ago == 0:
+        day = "Today"
+    elif days_ago == 1:
+        day = "Yesterday"
+    else:
+        day = locale.toString(moment.date(), "d MMM yyyy")
+    return f"{day}, {time}"
 
 
 # Match QTextDocument.toPlainText() for selected text.
