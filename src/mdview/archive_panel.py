@@ -176,7 +176,7 @@ class ArchiveDrawer(QWidget):
         self.colors = colors
         self.is_dark = is_dark
         self.preview.apply_hover_colors(colors['accent'])
-        self.preview.apply_marker_color(colors['accent'])
+        self.preview.apply_marker_color(colors['accent'], colors['text_muted'])
         self.preview.apply_heading_colors(colors['table_border'], colors['table_border'])
         self.preview.apply_table_colors(colors['html_bg'], table_border_color(is_dark))
         ratio = self.devicePixelRatioF()

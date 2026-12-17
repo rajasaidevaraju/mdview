@@ -8,9 +8,10 @@ from urllib.parse import quote
 
 from PyQt6.QtCore import (QEvent, QObject, pyqtSignal, QPointF, QRect, QRectF, QSizeF, Qt,
                           QTimer, QUrl)
-from PyQt6.QtGui import (QBrush, QColor, QDesktopServices, QIcon, QImage, QKeySequence, QPainter,
+from PyQt6.QtGui import (QBrush, QColor, QDesktopServices, QFontMetricsF, QIcon, QImage, QKeySequence, QPainter,
                          QPainterPath, QPen, QTextBlockFormat, QTextCursor, QTextDocument,
-                         QTextFormat, QTextImageFormat, QTextTable)
+                         QTextFormat, QTextImageFormat, QTextListFormat,
+                         QTextTable)
 from PyQt6.QtWidgets import QApplication, QTextBrowser, QToolTip
 
 from .context_menu import ContextMenu
@@ -65,6 +66,15 @@ DOCUMENT_MARGIN = 24
 # Qt's rich text ignores borders on blocks, so the rules under h1 and h2 are
 # painted: (thickness, gap below the text as a fraction of the line height)
 HEADING_RULES = {1: (1, 0.2), 2: (1, 0.2)}
+
+BULLET_STYLES = (QTextListFormat.Style.ListDisc, QTextListFormat.Style.ListCircle,
+                 QTextListFormat.Style.ListSquare)
+
+# Qt places a bullet one space from the text, at a third of the line
+# height, which reads as cramped: bullets are painted instead.
+# (gap between bullet and text, diameter) as fractions of the font's height
+BULLET_GAP = 0.6
+BULLET_SIZE = 0.3
 
 
 def zoom_key(path):
@@ -145,10 +155,12 @@ class MarkdownBrowser(QTextBrowser):
         self._hover_frag = None
         self.code_hover_color = "#007acc"
         self.marker_color = None
+        self.bullet_color = None
         self.table_colors = None
         self._table_rects = None
         self.heading_colors = None
         self._heading_rules = None
+        self._bullets = None
         self.document().setDocumentMargin(DOCUMENT_MARGIN)
         # (key, rects) for the last span measured: the hovered chip is
         # measured on every mouse move and every paint
@@ -645,25 +657,30 @@ class MarkdownBrowser(QTextBrowser):
         # Drop any highlight drawn in the old theme's colour
         self._set_code_highlight(None)
 
-    def apply_marker_color(self, color):
-        """The colour list bullets and numbers are drawn in."""
+    def apply_marker_color(self, color, bullet=None):
+        """The accent (diagram spinners) and the colour list bullets and
+        numbers are drawn in, which defaults to the accent."""
         self.marker_color = QColor(color)
+        self.bullet_color = QColor(bullet or color)
         self._color_list_markers()
 
     def _color_list_markers(self):
         # Qt draws a list item's bullet or number in the block's char format,
         # which the item's text does not use: colouring it tints the marker
         # alone. CSS can't reach it, as there is no ::marker in Qt rich text.
-        if self.marker_color is None:
+        # Bullets are hidden this way and painted by _paint_bullets.
+        if self.bullet_color is None:
             return
-        brush = QBrush(self.marker_color)
+        brush = QBrush(self.bullet_color)
+        hidden = QBrush(Qt.GlobalColor.transparent)
         cursor = QTextCursor(self.document())
         cursor.beginEditBlock()
         block = self.document().begin()
         while block.isValid():
             if block.textList() is not None:
                 fmt = block.charFormat()
-                fmt.setForeground(brush)
+                bullet = block.textList().format().style() in BULLET_STYLES
+                fmt.setForeground(hidden if bullet else brush)
                 cursor.setPosition(block.position())
                 cursor.setBlockCharFormat(fmt)
             block = block.next()
@@ -732,6 +749,7 @@ class MarkdownBrowser(QTextBrowser):
     def _forget_layout(self, *_):
         self._table_rects = None
         self._heading_rules = None
+        self._bullets = None
         self._span_cache = None
 
     def event(self, event):
@@ -770,6 +788,52 @@ class MarkdownBrowser(QTextBrowser):
                 block = block.next()
             self._heading_rules = rules
         return self._heading_rules
+
+    def bullets(self):
+        """(style, centre, diameter) of each bullet, in document coordinates."""
+        if self._bullets is None:
+            bullets = []
+            block = self.document().begin()
+            while block.isValid():
+                text_list = block.textList()
+                layout = block.layout()
+                if (text_list is not None and text_list.format().style() in BULLET_STYLES
+                        and layout is not None and layout.lineCount()):
+                    line = layout.lineAt(0)
+                    # The text's own font, so the bullet scales with zoom
+                    metrics = QFontMetricsF(QTextCursor(block).charFormat().font())
+                    height = metrics.height()
+                    size = max(4.0, round(height * BULLET_SIZE))
+                    left = layout.position().x() + line.naturalTextRect().left()
+                    # Centred on the x-height of the first line
+                    middle = (layout.position().y() + line.y() + line.ascent()
+                              - metrics.xHeight() / 2)
+                    centre = QPointF(left - height * BULLET_GAP - size / 2, middle)
+                    bullets.append((text_list.format().style(), centre, size))
+                block = block.next()
+            self._bullets = bullets
+        return self._bullets
+
+    def _paint_bullets(self, painter):
+        offset = QPointF(-self.horizontalScrollBar().value(), -self.verticalScrollBar().value())
+        height = self.viewport().height()
+        for style, centre, size in self.bullets():
+            centre = centre + offset
+            if centre.y() < -size or centre.y() > height + size:
+                continue
+            rect = QRectF(centre.x() - size / 2, centre.y() - size / 2, size, size)
+            if style == QTextListFormat.Style.ListCircle:
+                painter.setPen(QPen(self.bullet_color, 1.2))
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawEllipse(rect.adjusted(0.6, 0.6, -0.6, -0.6))
+            elif style == QTextListFormat.Style.ListSquare:
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(self.bullet_color)
+                painter.drawRoundedRect(rect.adjusted(0.5, 0.5, -0.5, -0.5), 1, 1)
+            else:
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(self.bullet_color)
+                painter.drawEllipse(rect)
 
     def _paint_heading_rules(self, painter):
         margin = self.document().documentMargin()
@@ -954,13 +1018,15 @@ class MarkdownBrowser(QTextBrowser):
             self._paint_pending(painter)
             painter.end()
         if (self._hover_frag is None and self.table_colors is None
-                and self.heading_colors is None):
+                and self.heading_colors is None and self.bullet_color is None):
             return
         painter = QPainter(viewport)
         if self.heading_colors is not None:
             # Crisp lines: drawn before antialiasing is turned on
             self._paint_heading_rules(painter)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        if self.bullet_color is not None:
+            self._paint_bullets(painter)
         if self.table_colors is not None:
             self._paint_table_corners(painter)
         if self._hover_frag is None:

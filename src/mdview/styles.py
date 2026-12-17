@@ -554,9 +554,10 @@ def markdown_css(colors, is_dark):
             margin-bottom: 0.6em;
             font-weight: 600;
         }}
-        /* Room below the hairline before the text resumes */
-        h1 {{ font-size: 2em; margin-top: 0.4em; margin-bottom: 0.9em; }}
-        h2 {{ font-size: 1.5em; margin-bottom: 0.9em; }}
+        /* Room below the hairline before the text resumes: in px, because
+           Qt's rich text ignores em margins */
+        h1 {{ font-size: 2em; margin-top: 0.4em; margin-bottom: 28px; }}
+        h2 {{ font-size: 1.5em; margin-bottom: 24px; }}
         h3 {{ font-size: 1.25em; }}
         h4 {{ font-size: 1.05em; }}
         h5, h6 {{ font-size: 1em; color: {colors['text_muted']}; }}
