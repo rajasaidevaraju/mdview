@@ -257,38 +257,73 @@ def app_stylesheet(colors, is_dark):
             background: none;
         }}
 
-        /* Tabs — rounded chips, the active one filled like a toolbar button */
+        /* The documents' pages; the explorer is how you move between them */
         QTabWidget {{
             border: none;
         }}
         QTabWidget::pane {{
             border: none;
-            border-top: 1px solid {colors['border']};
             background: {colors['bg_tab_pane']};
             margin-top: 0px;
         }}
-        QTabBar {{
+
+        /* The explorer: the docs folder as a tree down the left edge */
+        #explorer {{
+            background-color: {colors['bg_main']};
             border: none;
         }}
-        QTabBar::tab {{
+        #explorerHeader {{
             background: transparent;
-            padding: 7px 16px;
-            margin: 6px 2px 6px 0px;
-            color: {colors['text_muted']};
             border: none;
-            border-radius: 8px;
         }}
-        QTabBar::tab:first {{
-            margin-left: 8px;
+        #explorerTitle {{
+            color: {colors['text_muted']};
+            font-size: 11px;
+            font-weight: bold;
+            background: transparent;
         }}
-        /* Qt's own arrow buttons stay as the scrolling engine but take no
-           room: tab_strip draws the overflow controls instead */
-        QTabBar::scroller {{
-            width: 0px;
+        QToolButton#explorerButton {{
+            border: none;
+            border-radius: 5px;
+            background: transparent;
+            padding: 0px;
         }}
-        QTabBar::tear {{
-            width: 0px;
+        QToolButton#explorerButton:hover {{
+            background-color: {colors['tab_hover_bg']};
+        }}
+        QToolButton#explorerButton:pressed {{
+            background-color: {colors['btn_hover']};
+        }}
+        #explorerTree {{
+            background-color: {colors['bg_main']};
+            color: {colors['text_main']};
+            border: none;
+            outline: none;
+            font-size: 13px;
+            padding: 0px 6px 6px 6px;
+            /* Highlight the row's own pill, not the indent beside it */
+            show-decoration-selected: 0;
+        }}
+        #explorerTree::item {{
+            padding: 3px 4px;
+            border-radius: 5px;
+        }}
+        #explorerTree::item:hover {{
+            background-color: {colors['tab_hover_bg']};
+        }}
+        #explorerTree::item:selected {{
+            background-color: {colors['tab_selected_bg']};
+            color: {colors['tab_selected_text']};
+        }}
+        #explorerTree::branch,
+        #explorerTree::branch:selected,
+        #explorerTree::branch:hover {{
+            background: transparent;
+            border: none;
             image: none;
+        }}
+        #sidebarSplit::handle {{
+            background-color: {colors['border']};
         }}
 
         /* A floating card of rounded rows, like the toasts */
@@ -403,14 +438,6 @@ def app_stylesheet(colors, is_dark):
             color: #ffffff;
             border: 1px solid {colors['accent']};
         }}
-        QTabBar::tab:selected {{
-            background: {colors['tab_selected_bg']};
-            color: {colors['tab_selected_text']};
-        }}
-        QTabBar::tab:hover:!selected {{
-            background: {colors['tab_hover_bg']};
-            color: {colors['text_main']};
-        }}
 
         /* Archive: the status strip along the bottom and the drawer it opens */
         #archiveStrip {{
@@ -518,13 +545,14 @@ def markdown_css(colors, is_dark):
         ol {{ -qt-list-number-suffix: ")"; }}
         ol ol {{ list-style-type: lower-alpha; }}
         ol ol ol {{ list-style-type: lower-roman; }}
+        /* Qt's rich text ignores padding, borders and rounded corners on
+           blocks: the browser pads each block and paints its box, in this
+           background (code_blocks.py) */
         pre {{ 
             background: {colors['pre_bg']}; 
-            padding: 20px;
             /* Qt's rich text can't scroll a block sideways, so long lines
                wrap inside the box instead of running past it */
             white-space: pre-wrap;
-            border: 1px solid {colors['pre_border']};
             font-family: {mono_stack()};
         }}
         code {{ 

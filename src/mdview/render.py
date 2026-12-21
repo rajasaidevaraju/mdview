@@ -35,6 +35,11 @@ def opening_passage(source):
     return prefix[:boundary] if boundary > 0 else prefix
 
 
+# Fence languages Pygments has no lexer for, and the one that reads them
+# best: a .env file is shell-style KEY=value lines with # comments
+LANGUAGE_ALIASES = {"env": "bash", "dotenv": "bash"}
+
+
 def is_mermaid_fence(match):
     classes = (match["attrs"] or "").lower().split()
     return (match["lang"] or "").lower() == "mermaid" or ".mermaid" in classes
@@ -54,16 +59,25 @@ def markdown_converter():
         class MermaidFences(Preprocessor):
             def run(self, lines):
                 source = "\n".join(lines)
-                if "mermaid" not in source.lower():
+                lowered = source.lower()
+                if "mermaid" not in lowered and not any(
+                        alias in lowered for alias in LANGUAGE_ALIASES):
                     return lines
 
                 def diagram(match):
                     # ```mermaid, or the attribute form ```{.mermaid}
                     if not is_mermaid_fence(match):
-                        return match[0]
+                        return aliased(match)
                     code = html.escape(match["code"])
                     block = f'<pre data-mdview-mermaid="{self.md.diagram_theme}">{code}</pre>'
                     return "\n" + self.md.htmlStash.store(block) + "\n"
+
+                def aliased(match):
+                    lang = (match["lang"] or "").lower()
+                    if lang not in LANGUAGE_ALIASES:
+                        return match[0]
+                    start, end = (i - match.start() for i in match.span("lang"))
+                    return match[0][:start] + LANGUAGE_ALIASES[lang] + match[0][end:]
 
                 # Match whole fences so Mermaid examples inside longer code
                 # fences remain ordinary code.
@@ -72,7 +86,10 @@ def markdown_converter():
         # Instances rather than names: a name makes Markdown scan every
         # installed package's entry points for it first (~30 ms)
         _converters.markdown = markdown.Markdown(extensions=[
-            FencedCodeExtension(), CodeHiliteExtension(), TableExtension(),
+            # No guessing: an unnamed or unknown language shows as plain
+            # text, not as whatever it happens to resemble (a # comment
+            # once read as a Markdown heading)
+            FencedCodeExtension(), CodeHiliteExtension(guess_lang=False), TableExtension(),
             TocExtension(), ExtraExtension(), Nl2BrExtension()])
         _converters.markdown.preprocessors.register(MermaidFences(_converters.markdown),
                                                     "mermaid_fences", 26)
@@ -83,7 +100,9 @@ def convert_markdown(source, css, row_color, code_color, is_dark=False):
     try:
         converter = markdown_converter().reset()
         converter.diagram_theme = "dark" if is_dark else "default"
-        body = converter.convert(source)
+        # Pygments ends a block's code with a newline, which Qt's rich text
+        # draws as an empty last line
+        body = converter.convert(source).replace("\n</code></pre>", "</code></pre>")
         body = style_copy_links(shade_table_rows(body, row_color), code_color)
     except Exception as error:
         body = (f"<h1>Error rendering markdown</h1><p>{html.escape(str(error))}</p>"

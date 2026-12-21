@@ -188,7 +188,7 @@ class ConfirmArchiveDialog(QDialog):
 
         text = QLabel(
             f"<b>Archive “{title}”?</b><br><span style='opacity: 0.8;'>"
-            f"It leaves the tab bar. Nothing is deleted — "
+            f"It leaves the explorer. Nothing is deleted — "
             f"<code>{os.path.basename(file_path)}</code> moves to the docs "
             f"folder's <code>archive/</code> subfolder, and you can read it or "
             f"bring it back from the archive ({drawer_shortcut}).</span>")
@@ -244,9 +244,10 @@ def ask_archive(parent, title, file_path, colors, is_dark,
 class ConfirmDeleteDialog(QDialog):
     """Confirms moving a document to the trash. Cancel is the default."""
 
-    def __init__(self, parent, title, file_path, colors, is_dark, dirty=False):
+    def __init__(self, parent, title, file_path, colors, is_dark, dirty=False,
+                 window_title="Delete document", message=None):
         super().__init__(parent)
-        self.setWindowTitle("Delete document")
+        self.setWindowTitle(window_title)
         self.setModal(True)
         self.setMinimumWidth(470)
         self.confirmed = False
@@ -263,11 +264,15 @@ class ConfirmDeleteDialog(QDialog):
         icon.setAlignment(Qt.AlignmentFlag.AlignTop)
         message_row.addWidget(icon)
 
-        unsaved = (" Its unsaved changes are lost." if dirty else "")
+        if message is None:
+            message = (f"<code>{html.escape(os.path.basename(file_path))}</code> is "
+                       "moved to the trash; you can restore it from there.")
+            unsaved = " Its unsaved changes are lost." if dirty else ""
+        else:
+            unsaved = " Unsaved changes in them are lost." if dirty else ""
         text = QLabel(
             f"<b>Delete “{html.escape(title)}”?</b><br><span style='opacity: 0.8;'>"
-            f"<code>{html.escape(os.path.basename(file_path))}</code> is moved "
-            f"to the trash; you can restore it from there.{unsaved}</span>")
+            f"{message}{unsaved}</span>")
         text.setTextFormat(Qt.TextFormat.RichText)
         text.setWordWrap(True)
         text.setStyleSheet(f"color: {colors['text_main']}; font-size: 14px;")
@@ -309,6 +314,19 @@ class ConfirmDeleteDialog(QDialog):
 def ask_delete(parent, title, file_path, colors, is_dark, dirty=False):
     """Returns True if the document should be moved to the trash."""
     dialog = ConfirmDeleteDialog(parent, title, file_path, colors, is_dark, dirty)
+    dialog.exec()
+    return dialog.confirmed
+
+
+def ask_delete_folder(parent, name, count, colors, is_dark, dirty=False):
+    """Returns True if a folder and everything in it should go to the trash."""
+    documents = (f"its {count} document{'s' if count != 1 else ''}" if count
+                 else "everything in it")
+    dialog = ConfirmDeleteDialog(
+        parent, name, None, colors, is_dark, dirty,
+        window_title="Delete folder",
+        message=(f"The folder <code>{html.escape(name)}</code> and {documents} "
+                 "are moved to the trash; you can restore them from there."))
     dialog.exec()
     return dialog.confirmed
 
@@ -413,12 +431,33 @@ def ask_rename(parent, title, colors, is_dark, problem=None, suggested=None):
     return dialog.name
 
 
-def ask_save_name(parent, title, colors, is_dark, problem=None):
-    """The name for a never-saved document, without .md; None if cancelled."""
+def ask_save_name(parent, title, colors, is_dark, problem=None, folder=""):
+    """The name for a never-saved document, without .md; None if cancelled.
+
+    `folder` is the subfolder it goes in, relative to the docs folder."""
+    where = f"the “{folder}” folder" if folder else "the docs folder"
     dialog = RenameDialog(parent, title, colors, is_dark, problem,
                           window_title="Save document", heading="Save new document",
                           action="Save", icon_name="save",
-                          hint="Saved in the docs folder as a .md file")
+                          hint=f"Saved in {where} as a .md file")
+    dialog.exec()
+    return dialog.name
+
+
+def ask_folder_name(parent, name, colors, is_dark, problem=None, rename=False,
+                    within="", suggested=None):
+    """A folder's name, to make one or to rename one; None if cancelled."""
+    where = f"inside “{within}”" if within else "in the docs folder"
+    dialog = RenameDialog(
+        parent, name, colors, is_dark, problem,
+        window_title="Rename folder" if rename else "New folder",
+        heading=f"Rename folder “{name}”" if rename else "New folder",
+        action="Rename" if rename else "Create", icon_name="folder",
+        hint=("Its documents move with it" if rename
+              else f"A subfolder {where}, to group documents"))
+    if suggested is not None:
+        dialog.input.setText(suggested)
+        dialog.input.selectAll()
     dialog.exec()
     return dialog.name
 

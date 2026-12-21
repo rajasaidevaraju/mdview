@@ -2,6 +2,7 @@
 
 import os
 import sys
+import traceback
 
 from PyQt6.QtCore import QSettings
 from PyQt6.QtGui import QFont
@@ -19,6 +20,15 @@ except ImportError:
 DOCS_PATH_KEY = "docs_path"
 
 
+def report_error(kind, value, tb):
+    """Print an error raised in a Qt callback, and keep the app running.
+
+    With Python's own hook in place PyQt6 aborts the whole app on any such
+    error, taking unsaved edits with it.
+    """
+    traceback.print_exception(kind, value, tb)
+
+
 def saved_docs_folder(settings):
     """The folder picked earlier, and whether it has gone missing since.
 
@@ -32,6 +42,7 @@ def saved_docs_folder(settings):
 
 
 def main():
+    sys.excepthook = report_error
     app = QApplication(sys.argv)
     app.setApplicationName("mdview")
     app.setDesktopFileName("mdview")

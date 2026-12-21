@@ -157,5 +157,16 @@ def restyle_text_field_menus():
     global _text_field_menus
     app = QApplication.instance()
     if app is not None and _text_field_menus is None:
-        _text_field_menus = _TextFieldMenus(app)
+        _text_field_menus = _TextFieldMenus()
         app.installEventFilter(_text_field_menus)
+        # Gone before Python tears the app down: left to interpreter exit,
+        # PyQt's cleanup met it half-freed and segfaulted on every quit
+        app.aboutToQuit.connect(_drop_text_field_menus)
+
+
+def _drop_text_field_menus():
+    global _text_field_menus
+    app = QApplication.instance()
+    if app is not None and _text_field_menus is not None:
+        app.removeEventFilter(_text_field_menus)
+    _text_field_menus = None

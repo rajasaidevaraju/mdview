@@ -63,7 +63,8 @@ class WelcomePage(QWidget):
                                        self.devicePixelRatioF()))
         self.heading.setStyleSheet(
             f"color: {colors['heading']}; font-size: 20px; font-weight: bold;")
-        body = ("MdView shows every <b>.md</b> file in a folder as a tab. "
+        body = ("MdView lists every <b>.md</b> file in a folder, and in its subfolders, "
+                "down the side of the window. "
                 "Pick the folder where your markdown documents live — "
                 "it's remembered for next time.")
         if self.missing:

@@ -1,26 +1,29 @@
-"""The main window: tabs, theming, file watching and edit mode."""
+"""The main window: the explorer, theming, file watching and edit mode."""
 
 import os
+from urllib.parse import quote
 
 from PyQt6 import sip
 from PyQt6.QtCore import (QEasingCurve, QEvent, QFile, QObject, QPropertyAnimation, Qt,
-                          QSettings, QSize, QTimer)
+                          QSettings, QTimer)
 from PyQt6.QtGui import QIcon
+from PyQt6.QtGui import QKeySequence, QShortcut
 from PyQt6.QtWidgets import (QApplication, QFileDialog, QGraphicsOpacityEffect,
                              QLabel,
                              QMainWindow, QPushButton, QSizePolicy,
-                             QSplitter, QStackedWidget, QTabBar, QTabWidget,
+                             QSplitter, QStackedWidget, QTabWidget,
                              QToolBar,
-                             QToolButton, QVBoxLayout, QWidget)
+                             QVBoxLayout, QWidget)
 
-from .archive import ArchiveError, ArchiveStore
+from .archive import ARCHIVE_DIRNAME, ArchiveError, ArchiveStore
 from .archive_panel import ArchiveDrawer, ArchiveStrip
 from .browser import zoom_key
 from .context_menu import ContextMenu, restyle_text_field_menus
 from .dialogs import (CANCEL, DISCARD, ERROR, INFO, SAVE, ask_archive, ask_save_conflict,
-                      ask_convert_to_utf8, ask_delete, ask_rename, ask_save_changes, ask_save_name,
-                      show_message)
+                      ask_convert_to_utf8, ask_delete, ask_delete_folder, ask_folder_name,
+                      ask_rename, ask_save_changes, ask_save_name, show_message)
 from .document_tab import DocumentTab
+from .explorer import DOCUMENT, FOLDER, KIND, PAYLOAD, DocExplorer, is_within, parent_folder
 from .icons import svg_icon
 from .paths import PROJECT_ROOT
 from .render import convert_markdown, opening_passage, warm_up
@@ -28,11 +31,10 @@ from .scroll_sync import (editor_anchor, scroll_editor_to_line,
                           scroll_view_to_line, view_top_line)
 from .search import SearchBar
 from .shortcuts import (ARCHIVE_SHORTCUT, COPY_FOLDER_SHORTCUT, DRAWER_SHORTCUT,
-                        RENAME_SHORTCUT, SHORTCUTS_SHORTCUT, register_shortcuts,
-                        show_shortcuts)
+                        EXPLORER_SHORTCUT, RENAME_SHORTCUT, SHORTCUTS_SHORTCUT,
+                        register_shortcuts, show_shortcuts)
 from .styles import (app_stylesheet,
                      markdown_css, tooltip_stylesheet)
-from .tab_strip import ScrollingTabBar, TabOverflowControls
 from .terminal import open_terminal
 from .textfiles import (DocumentChangedError, NotUtf8Error, convert_to_utf8, disk_version,
                         read_text, read_versioned_text, write_atomic)
@@ -44,8 +46,12 @@ from .welcome import LoadingPage, WelcomePage
 
 
 
+# Width of the explorer until it is resized
+EXPLORER_WIDTH = 240
+
+
 def display_title(filename):
-    """A file's tab label: its name without the .md extension."""
+    """A document's name as listed: its file name without the .md extension."""
     return filename[:-3] if filename.lower().endswith(".md") else filename
 
 
@@ -74,7 +80,7 @@ class MarkdownViewer(QMainWindow):
         """Open `docs_path`, or with None, a welcome page that asks for a
         folder. `missing` is a remembered folder that has since gone.
 
-        With `single_file`, open just that document: no tab bar, archive or
+        With `single_file`, open just that document: no explorer, archive or
         folder actions, and nothing about the docs folder is remembered.
 
         With `load_after_paint`, the documents are loaded once the window is
@@ -131,11 +137,18 @@ class MarkdownViewer(QMainWindow):
         self.toolbar.setMovable(False)
         self.addToolBar(Qt.ToolBarArea.TopToolBarArea, self.toolbar)
 
+        # Icon only, as the panel it shows or hides is plain to see
+        self.explorer_btn = QPushButton()
+        self.explorer_btn.setToolTip(f"Show or hide the explorer ({EXPLORER_SHORTCUT})")
+        self.explorer_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.explorer_btn.clicked.connect(self.toggle_explorer)
+        self.explorer_action = self.toolbar.addWidget(self.explorer_btn)
+
         self.new_btn = QPushButton(" New")
         self.new_btn.setObjectName("newDocument")
         self.new_btn.setToolTip("New document (Ctrl+N)")
         self.new_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.new_btn.clicked.connect(self.new_document)
+        self.new_btn.clicked.connect(lambda: self.new_document())
         self.new_action = self.toolbar.addWidget(self.new_btn)
 
         self.edit_btn = QPushButton(" Edit")
@@ -179,23 +192,34 @@ class MarkdownViewer(QMainWindow):
 
         self.search_bar = SearchBar(self.current_view)
         self.search_bar.apply_colors(self.colors, self.is_dark)
-        self.layout.addWidget(self.search_bar)
 
+        # Holds one page per document; the explorer is how you move between
+        # them, so its own tab bar is never shown
         self.tabs = QTabWidget()
-        # Must be in place before any tab is added
-        self.tabs.setTabBar(ScrollingTabBar())
-        self.tab_overflow = TabOverflowControls(self.tabs, self.tabs.tabBar())
-        self.tabs.setCornerWidget(self.tab_overflow, Qt.Corner.TopRightCorner)
-        self.tab_overflow.apply_colors(self.colors)
-        self.tabs.setDocumentMode(False)
         self.tabs.setTabsClosable(False)
-        self.tabs.setMovable(True)
-        self.tabs.tabBar().tabMoved.connect(self.save_tab_order)
+        self.tabs.tabBar().hide()
         self.tabs.currentChanged.connect(self.on_tab_changed)
-        self.tabs.tabBar().setCursor(Qt.CursorShape.PointingHandCursor)
-        self.tabs.tabBar().setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
-        self.tabs.tabBar().customContextMenuRequested.connect(self.show_tab_menu)
-        self.tabs.tabBar().tooltip_provider = self.tab_hover_text
+
+        self.explorer = DocExplorer()
+        self.explorer.setMinimumWidth(160)
+        self.explorer.apply_colors(self.colors, self.is_dark)
+        self.explorer.activated.connect(self.show_document)
+        self.explorer.new_document_requested.connect(self.new_document)
+        self.explorer.new_folder_requested.connect(self.new_folder)
+        self.explorer.expansion_changed.connect(self.save_expanded_folders)
+        tree = self.explorer.tree
+        tree.tooltip_provider = self.explorer_hover_text
+        tree.move_requested.connect(self.move_item)
+        tree.reorder_requested.connect(self.reorder_document)
+        tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        tree.customContextMenuRequested.connect(self.show_explorer_menu)
+        for key, slot in ((Qt.Key.Key_Delete, self.delete_explorer_selection),
+                          (Qt.Key.Key_F2, self.rename_explorer_selection)):
+            QShortcut(QKeySequence(key), tree, slot,
+                      context=Qt.ShortcutContext.WidgetShortcut)
+        # Folders seen at the last listing, relative to the docs folder
+        self._folders = []
+        self.restore_expanded_folders()
 
         # The drawer is a peer of the tabs rather than an overlay, so reading an
         # archived document never hides the document you were already reading
@@ -210,7 +234,30 @@ class MarkdownViewer(QMainWindow):
         self.body.addWidget(self.archive_drawer)
         self.body.setStretchFactor(0, 3)
         self.body.setStretchFactor(1, 2)
-        self.layout.addWidget(self.body, 1)
+
+        # Find works on the document in front, so it sits over the documents
+        # rather than across the explorer too
+        documents = QWidget()
+        documents_layout = QVBoxLayout(documents)
+        documents_layout.setContentsMargins(0, 0, 0, 0)
+        documents_layout.setSpacing(0)
+        documents_layout.addWidget(self.search_bar)
+        documents_layout.addWidget(self.body, 1)
+
+        self.sidebar_split = QSplitter(Qt.Orientation.Horizontal)
+        self.sidebar_split.setObjectName("sidebarSplit")
+        self.sidebar_split.setChildrenCollapsible(False)
+        self.sidebar_split.setHandleWidth(1)
+        self.sidebar_split.addWidget(self.explorer)
+        self.sidebar_split.addWidget(documents)
+        self.sidebar_split.setStretchFactor(0, 0)
+        self.sidebar_split.setStretchFactor(1, 1)
+        width = int(self.settings.value("explorer_width", EXPLORER_WIDTH))
+        self.sidebar_split.setSizes([width, max(400, 1100 - width)])
+        self.sidebar_split.splitterMoved.connect(self.save_explorer_width)
+        self.explorer.setVisible(
+            str(self.settings.value("explorer_visible", True)).lower() != "false")
+        self.layout.addWidget(self.sidebar_split, 1)
 
         self.archive_strip = ArchiveStrip()
         self.archive_strip.clicked.connect(self.toggle_archive)
@@ -260,6 +307,10 @@ class MarkdownViewer(QMainWindow):
                 AfterFirstPaint(self.loading, self.finish_loading_page)
             else:
                 self.load_docs()
+        if not self.single_file:
+            # Arrow keys move between documents from the start, and no
+            # toolbar button wears a focus ring it was never given
+            self.explorer.tree.setFocus()
 
     # --- Docs folder ---
 
@@ -273,10 +324,9 @@ class MarkdownViewer(QMainWindow):
 
     def enter_single_file_mode(self):
         """One document on its own: hide everything that is about a folder."""
-        self.tabs.tabBar().hide()
-        self.tab_overflow.hide()
+        self.explorer.hide()
         self.archive_strip.hide()
-        for action in (self.new_action, self.archive_action,
+        for action in (self.explorer_action, self.new_action, self.archive_action,
                        self.archive_separator, self.folder_action):
             action.setVisible(False)
         self.refresh_btn.setToolTip("Reload the document from disk")
@@ -293,8 +343,10 @@ class MarkdownViewer(QMainWindow):
         has_folder = bool(self.docs_path)
         self.pages.setCurrentIndex(0 if has_folder else 1)
         for widget in (self.refresh_btn, self.new_btn, self.edit_btn,
-                       self.archive_btn, self.terminal_btn):
+                       self.archive_btn, self.terminal_btn, self.explorer_btn):
             widget.setEnabled(has_folder)
+        self.explorer.set_folder_name(
+            os.path.basename(os.path.normpath(self.docs_path)) if has_folder else "")
         for shortcut in self.document_shortcuts:
             shortcut.setEnabled(has_folder)
         self.folder_btn.setToolTip(
@@ -343,7 +395,7 @@ class MarkdownViewer(QMainWindow):
         self.open_folder(chosen)
 
     def open_folder(self, path):
-        """Swap the tab bar over to another docs folder."""
+        """Switch over to another docs folder."""
         if path == self.docs_path:
             self.settings.setValue("docs_path", path)
             return
@@ -361,7 +413,9 @@ class MarkdownViewer(QMainWindow):
         self.docs_path = path
         self.project_path = path
         self._encoding_prompted = {}
+        self._folders = []
         self.archive_store.set_folder(path)
+        self.restore_expanded_folders()
         if self.archive_drawer.isVisible():
             self.hide_archive()
         self.show_folder_state()
@@ -386,6 +440,7 @@ class MarkdownViewer(QMainWindow):
         foreground = self.colors['text_main']
         tab = self.current_tab()
         return {
+            self.explorer_btn: ("sidebar", foreground),
             self.new_btn: ("plus", "#ffffff"),
             self.edit_btn: ("view" if tab and tab.editing else "edit", foreground),
             self.save_btn: ("save", '#4ec98a' if self.is_dark else '#1a7f37'),
@@ -428,7 +483,7 @@ class MarkdownViewer(QMainWindow):
         self.style_toolbar_buttons()
         self.style_theme_combo()
         self.search_bar.apply_colors(self.colors, self.is_dark)
-        self.tab_overflow.apply_colors(self.colors)
+        self.explorer.apply_colors(self.colors, self.is_dark)
         # Invalidate cached CSS and mark tabs for lazy re-render
         self._html_style = None
         self.apply_archive_colors()
@@ -440,9 +495,6 @@ class MarkdownViewer(QMainWindow):
             if isinstance(widget, DocumentTab):
                 widget.rendered = False
                 widget.apply_theme(self.colors, self.is_dark)
-                if widget.file_path is None:
-                    # Recolour the close cross for the new palette
-                    self.add_close_button(widget)
         self.render_tab(self.tabs.currentIndex(), preserve_scroll=True)
         self._reveal_theme_change(cover)
 
@@ -521,38 +573,34 @@ class MarkdownViewer(QMainWindow):
         if self._theme_cover is not None:
             self._theme_cover.setGeometry(self.rect())
 
-    def save_tab_order(self):
-        if self._arranging or self.single_file:
-            # load_docs putting tabs into the saved order, not the user
-            return
-        order = []
-        for i in range(self.tabs.count()):
-            widget = self.tabs.widget(i)
-            if isinstance(widget, DocumentTab) and widget.file_path:
-                order.append(os.path.basename(widget.file_path))
-            else:
-                order.append(self.tabs.tabText(i))
-        self.settings.setValue("tab_order", order)
-
     def save_last_tab(self, index):
-        if index >= 0 and not self.single_file:
-            self.settings.setValue("last_tab", self.tab_title(index))
+        """Remember the document in front, to reopen on it next time."""
+        widget = self.tabs.widget(index) if index >= 0 else None
+        if (self.single_file or self._arranging or not isinstance(widget, DocumentTab)
+                or widget.file_path is None):
+            return
+        self.settings.setValue("last_tab", self.relpath(widget.file_path))
 
-    def tab_title(self, index):
-        # The tab label carries a dirty marker, so ask the tab for its name
-        widget = self.tabs.widget(index)
-        if isinstance(widget, DocumentTab):
-            return widget.title
-        return self.tabs.tabText(index)
+    # --- Paths ---
 
-    def tab_hover_text(self, index):
-        widget = self.tabs.widget(index)
-        if isinstance(widget, DocumentTab):
-            return widget.hover_text()
-        return self.tabs.tabToolTip(index)
+    def relpath(self, path):
+        """`path` relative to the docs folder, with "/" between its parts."""
+        return os.path.relpath(path, self.docs_path).replace(os.sep, "/")
+
+    def folder_path(self, rel):
+        """The absolute path of a folder given relative to the docs folder."""
+        return os.path.join(self.docs_path, *rel.split("/")) if rel else self.docs_path
+
+    def abs_path(self, rel):
+        return os.path.join(self.docs_path, *rel.split("/"))
+
+    def tab_folder(self, tab):
+        """The subfolder a document is in, relative to the docs folder."""
+        return parent_folder(self.relpath(tab.file_path))
 
     def on_tab_changed(self, index):
         self.save_last_tab(index)
+        self.explorer.select_tab(self.current_tab())
         self.render_tab(index)
         self.update_edit_ui()
         self.search_bar.refresh()
@@ -580,16 +628,13 @@ class MarkdownViewer(QMainWindow):
                 # Only the one file counts, whatever else lands in its folder
                 current = ({self.single_file} if os.path.isfile(self.single_file)
                            else set())
+                folders = []
             else:
-                try:
-                    current = {os.path.join(self.docs_path, f)
-                               for f in os.listdir(self.docs_path)
-                               if f.endswith(".md")}
-                except OSError:
-                    current = set()
+                files, folders, _ = self.scan_docs()
+                current = {self.abs_path(f) for f in files}
             open_files = {tab.file_path for tab in self.document_tabs()
                           if tab.file_path is not None}
-            if current != open_files:
+            if current != open_files or folders != self._folders:
                 self.load_docs()
                 return
 
@@ -646,7 +691,7 @@ class MarkdownViewer(QMainWindow):
         editor.verticalScrollBar().setValue(scroll)
 
     def load_docs(self, rerender=False):
-        """Bring the tab bar in line with the docs folder.
+        """Bring the open documents and the explorer in line with the docs folder.
 
         Tabs whose file is still there are kept as they are — scroll position,
         edit mode and unsaved edits included — and re-rendered only if the
@@ -656,13 +701,13 @@ class MarkdownViewer(QMainWindow):
         # First, so old-style entries have their files moved into archive/
         # before the folder is listed
         self.archive_store.prune()
-        files, problem = self.list_docs()
+        files, folders, problem = self.scan_docs()
         leaving = self.leaving_tabs(files)
         if not self.confirm_discarding_edits(leaving):
             return
         if leaving:
             # Saving a deleted document brings its file back, and its tab stays
-            files, problem = self.list_docs()
+            files, folders, problem = self.scan_docs()
             leaving = self.leaving_tabs(files)
 
         previous = self.tabs.currentWidget()
@@ -686,12 +731,14 @@ class MarkdownViewer(QMainWindow):
 
             existing = {tab.file_path: tab for tab in self.document_tabs()
                         if tab.file_path is not None}
-            order = []
-            for filename in files:
-                path = os.path.join(self.docs_path, filename)
+            # Never-saved documents first, where the explorer lists them
+            order = [tab for tab in self.document_tabs() if tab.file_path is None]
+            for rel in files:
+                path = self.abs_path(rel)
                 tab = existing.get(path)
                 if tab is None:
-                    tab = self.tabs.widget(self.add_tab(display_title(filename), path))
+                    tab = self.tabs.widget(self.add_tab(
+                        display_title(os.path.basename(rel)), path))
                 elif rerender or (tab.rendered and self.changed_on_disk(tab)):
                     # Rendering is lazy: only the visible tab pays for this now
                     tab.rendered = False
@@ -699,8 +746,6 @@ class MarkdownViewer(QMainWindow):
                     # render_tab skips editing tabs, so bring the editor up to date
                     self.sync_editor(tab)
                 order.append(tab)
-            # Never-saved documents keep their place after the folder's
-            order += [tab for tab in self.document_tabs() if tab.file_path is None]
             for position, tab in enumerate(order):
                 index = self.tabs.indexOf(tab)
                 if index != position:
@@ -709,58 +754,160 @@ class MarkdownViewer(QMainWindow):
             if problem is not None or not files:
                 self.tabs.insertTab(0, self.notice(problem), "Error" if problem else "Info")
 
-            # Watch the folder itself even when there is nothing to open, so
-            # tabs appear as soon as files show up
-            is_folder = os.path.isdir(self.docs_path)
-            self.watcher.watch(self.docs_path if is_folder else None,
+            # Watch the folders themselves even when there is nothing to open,
+            # so documents appear as soon as files show up
+            self._folders = folders
+            if self.single_file:
+                directories = [self.docs_path]
+            elif os.path.isdir(self.docs_path):
+                directories = [self.docs_path] + [self.folder_path(f) for f in folders]
+            else:
+                directories = []
+            self.watcher.watch(directories,
                                [tab.file_path for tab in order if tab.file_path])
 
             if previous is not None:
                 self.tabs.setCurrentWidget(previous)
             else:
-                # First load: back to where the last session left off
+                # First load: back to where the last session left off. Older
+                # versions remembered the name without its folder or .md
                 target = self.settings.value("last_tab")
-                for i in range(self.tabs.count()):
-                    if target and self.tab_title(i) == target:
-                        self.tabs.setCurrentIndex(i)
+                for tab in order:
+                    if target and tab.file_path and (
+                            self.relpath(tab.file_path) == target
+                            or tab.title == target):
+                        self.tabs.setCurrentWidget(tab)
                         break
         finally:
             self._arranging = False
             self.tabs.blockSignals(False)
+        self.refresh_explorer()
         # Signals were blocked, so render the visible tab now
         self.render_tab(self.tabs.currentIndex(), preserve_scroll=True)
         self.update_edit_ui()
 
+    # --- Document order ---
+
+    def document_order_key(self):
+        """Settings key for the order of this docs folder's documents."""
+        return "document_order/" + quote(os.path.abspath(self.docs_path), safe="")
+
+    def saved_document_order(self):
+        """Documents, relative to the docs folder, in the order they were
+        arranged by dragging; earlier ones are listed first in their folder.
+
+        Before the explorer, tabs were dragged into an order saved by file
+        name alone, for the documents at the top of the folder: that order
+        stands until the first drag in the explorer.
+        """
+        if self.single_file or not self.docs_path:
+            return []
+        key = self.document_order_key()
+        if self.settings.contains(key):
+            return self.settings.value(key, [], type=list)
+        return [name for name in self.settings.value("tab_order", [], type=list)
+                if name.endswith(".md")]
+
+    def save_document_order(self, order):
+        self.settings.setValue(self.document_order_key(), list(order))
+
+    def place_document(self, rel, before=None):
+        """Save the order with `rel` in front of the document `before` (both
+        relative to the docs folder), or at the end of its folder with None."""
+        files, _, _ = self.scan_docs()
+        order = [f for f in files if f != rel]
+        if before in order:
+            order.insert(order.index(before), rel)
+        else:
+            order.append(rel)
+        self.save_document_order(order)
+
+    def follow_document_order(self, old, new):
+        """Keep the saved place of a file or folder moved from `old` to `new`."""
+        key = self.document_order_key()
+        if not self.settings.contains(key):
+            return
+        order = self.settings.value(key, [], type=list)
+        self.save_document_order(new + rel[len(old):] if is_within(rel, old) else rel
+                                 for rel in order)
+
+    def reorder_document(self, tab, folder, before):
+        """A document dropped in front of `before` (None: the end) in `folder`."""
+        if tab.file_path is None or (before is not None and before.file_path is None):
+            return
+        before_rel = self.relpath(before.file_path) if before is not None else None
+        if self.tab_folder(tab) != folder:
+            self.move_item(DOCUMENT, tab, folder, before_rel)
+            return
+        self.place_document(self.relpath(tab.file_path), before_rel)
+        self.load_docs()
+
     def list_docs(self):
-        """The documents to show, in tab order, and why there are none if so."""
+        """The documents to show, in explorer order, and why there are none if so."""
+        files, _, problem = self.scan_docs()
+        return files, problem
+
+    def scan_docs(self):
+        """Every document under the docs folder, and the folders that group them.
+
+        Returns (files, folders, problem). Paths are relative to the docs
+        folder, with "/" between their parts, in the order the explorer lists
+        them: in each folder its subfolders come first, alphabetically, then
+        its documents, in the order they were dragged into (see
+        saved_document_order) and alphabetically after that. Folders are
+        listed before what is inside them.
+        The archive and hidden folders are left out, and linked folders are
+        not followed, so a link can't make the walk go round in circles.
+        """
         if self.single_file:
             if os.path.isfile(self.single_file):
-                return [os.path.basename(self.single_file)], None
-            return [], f"File not found: {self.single_file}"
+                return [os.path.basename(self.single_file)], [], None
+            return [], [], f"File not found: {self.single_file}"
         if not os.path.isdir(self.docs_path):
-            return [], (f"Not a folder: {self.docs_path}\n\nOpen the folder that "
-                        "holds the documents, not a single file."
-                        if os.path.exists(self.docs_path)
-                        else f"Docs folder not found: {self.docs_path}")
+            return [], [], (f"Not a folder: {self.docs_path}\n\nOpen the folder that "
+                            "holds the documents, not a single file."
+                            if os.path.exists(self.docs_path)
+                            else f"Docs folder not found: {self.docs_path}")
+        files, folders = [], []
+        rank = {rel: i for i, rel in enumerate(self.saved_document_order())}
+
+        def document_key(rel):
+            position = rank.get(rel)
+            if position is None:
+                return 1, 0, os.path.basename(rel).casefold()
+            return 0, position, ""
+
+        def walk(rel):
+            with os.scandir(self.folder_path(rel)) as entries:
+                subfolders, documents = [], []
+                for entry in entries:
+                    if entry.is_dir(follow_symlinks=False):
+                        if entry.name.startswith(".") or (
+                                not rel and entry.name == ARCHIVE_DIRNAME):
+                            continue
+                        subfolders.append(entry.name)
+                    elif entry.name.endswith(".md"):
+                        documents.append(entry.name)
+            for name in sorted(subfolders, key=str.casefold):
+                sub = f"{rel}/{name}" if rel else name
+                folders.append(sub)
+                try:
+                    walk(sub)
+                except OSError:
+                    # An unreadable subfolder is shown, but empty
+                    pass
+            files.extend(sorted((f"{rel}/{name}" if rel else name for name in documents),
+                                key=document_key))
+
         try:
-            names = os.listdir(self.docs_path)
+            walk("")
         except OSError as e:
-            return [], f"Could not read the docs folder: {e}"
-        files = sorted(f for f in names if f.endswith(".md"))
-        saved_order = self.settings.value("tab_order", [])
-        if saved_order:
-            def sort_key(f):
-                if f in saved_order:
-                    return saved_order.index(f)
-                if display_title(f) in saved_order:
-                    return saved_order.index(display_title(f))
-                return 999
-            files.sort(key=sort_key)
-        return files, None
+            return [], [], f"Could not read the docs folder: {e}"
+        return files, folders, None
 
     def leaving_tabs(self, files):
         """Open documents whose file is no longer among `files`."""
-        wanted = {os.path.join(self.docs_path, f) for f in files}
+        wanted = {self.abs_path(f) for f in files}
         return [tab for tab in self.document_tabs()
                 if tab.file_path is not None and tab.file_path not in wanted]
 
@@ -788,39 +935,6 @@ class MarkdownViewer(QMainWindow):
     def document_tabs(self):
         return [tab for tab in (self.tabs.widget(i) for i in range(self.tabs.count()))
                 if isinstance(tab, DocumentTab)]
-
-    def add_close_button(self, tab):
-        """Give a never-saved document a cross to dismiss it.
-
-        Only these tabs get one: tabs backed by a file in the docs folder are a
-        view of that folder, so closing them would just undo itself on refresh.
-        """
-        button = QToolButton()
-        button.setIcon(svg_icon("cancel", self.colors['text_main'], 14))
-        # Size it explicitly: left to itself the button asks for more room than
-        # the tab gives it and gets clipped
-        button.setIconSize(QSize(14, 14))
-        # The extra width is a right margin, so the cross doesn't sit on the
-        # tab's rounded edge
-        button.setFixedSize(QSize(24, 18))
-        button.setAutoRaise(True)
-        button.setCursor(Qt.CursorShape.PointingHandCursor)
-        button.setToolTip("Close this document (Ctrl+W)")
-        button.setStyleSheet(f"""
-            QToolButton {{
-                border: none;
-                border-radius: 9px;
-                padding: 0px;
-                margin-right: 6px;
-                background: transparent;
-            }}
-            QToolButton:hover {{
-                background-color: {self.colors['bg_tab']};
-            }}
-        """)
-        button.clicked.connect(lambda _, t=tab: self.close_tab(t))
-        self.tabs.tabBar().setTabButton(self.tabs.indexOf(tab),
-                                        QTabBar.ButtonPosition.RightSide, button)
 
     def close_current_tab(self):
         tab = self.current_tab()
@@ -851,18 +965,30 @@ class MarkdownViewer(QMainWindow):
 
         self.tabs.removeTab(self.tabs.indexOf(tab))
         tab.deleteLater()
+        self.refresh_explorer()
         self.update_edit_ui()
         return True
 
-    def new_document(self):
-        """Open an empty, unsaved document; Save asks where to put it."""
-        if self.single_file:
+    def new_document(self, folder=None):
+        """Open an empty, unsaved document; Save asks what to call it.
+
+        It is saved into `folder` (relative to the docs folder), or by default
+        the folder picked in the explorer, which is the one the document in
+        front is in.
+        """
+        if self.single_file or not self.docs_path:
             return
+        if folder is None:
+            folder = self.explorer.current_folder()
         title = self.unique_untitled()
         index = self.add_tab(title, None)
         tab = self.tabs.widget(index)
-        self.add_close_button(tab)
-        self.tabs.setCurrentIndex(index)
+        tab.save_folder = folder
+        # After the other never-saved ones, at the top, as the explorer lists them
+        unsaved = sum(1 for t in self.document_tabs() if t.file_path is None) - 1
+        self.tabs.tabBar().moveTab(index, unsaved)
+        self.refresh_explorer()
+        self.tabs.setCurrentWidget(tab)
         tab.editor.setFocus()
         self.update_edit_ui()
 
@@ -878,32 +1004,37 @@ class MarkdownViewer(QMainWindow):
     def choose_file_path(self, tab):
         """Return a path for a never-saved document, or None on cancellation.
 
-        It can only go directly into the docs folder: that is the folder the
-        tab bar lists, so a file saved anywhere else would drop out of it at
-        the next refresh.
+        It goes into the folder it was made for, inside the docs folder: that
+        is what the explorer lists, so a file saved anywhere else would drop
+        out of it at the next refresh. If that folder has gone since, it goes
+        into the docs folder itself.
         """
         typed = tab.title
         problem = None
+        folder = getattr(tab, "save_folder", "")
+        if not os.path.isdir(self.folder_path(folder)):
+            folder = ""
         while True:
             # Hold off folder refreshes while the name is being typed
             with self.watcher.held():
-                typed = ask_save_name(self, typed, self.colors, self.is_dark, problem)
+                typed = ask_save_name(self, typed, self.colors, self.is_dark, problem,
+                                      folder)
             if typed is None:
                 return None
             title = typed.strip()
-            # The tab bar lists *.md, so that is the extension it gets
+            # The explorer lists *.md, so that is the extension it gets
             if title.lower().endswith(".md"):
                 title = title[:-3].rstrip()
             name = title + ".md"
-            path = os.path.join(self.docs_path, name)
+            path = os.path.join(self.folder_path(folder), name)
             if not title:
                 problem = "Give the document a name."
             elif "/" in title or "\\" in title or title in (".", ".."):
                 problem = "A name can't contain slashes."
             elif os.path.lexists(path):
-                problem = (f"“{name}” already exists in the docs folder. "
+                problem = (f"“{name}” already exists in {self.where(folder)}. "
                            "Pick another name.")
-            elif self.archive_store.is_archived(name):
+            elif self.archive_store.reserves(folder, name):
                 problem = self.archived_name_problem(name)
             else:
                 return path
@@ -915,8 +1046,6 @@ class MarkdownViewer(QMainWindow):
             tab.browser.remember_zoom()
         name = os.path.basename(path)
         tab.title = display_title(name)
-        index = self.tabs.indexOf(tab)
-        self.tabs.tabBar().setTabButton(index, QTabBar.ButtonPosition.RightSide, None)
         self.on_dirty_changed(tab)
 
     def select_tab(self, number):
@@ -1082,6 +1211,9 @@ class MarkdownViewer(QMainWindow):
         tab.mark_clean(text)
         self.watcher.rearm(tab.file_path)
         tab.rendered = False
+        if is_new:
+            # Into its folder in the explorer, among the others
+            self.load_docs()
         return True
 
     def on_dirty_changed(self, tab):
@@ -1089,6 +1221,7 @@ class MarkdownViewer(QMainWindow):
         index = self.tabs.indexOf(tab)
         if index >= 0:
             self.tabs.setTabText(index, tab.title + (" •" if dirty else ""))
+        self.explorer.refresh_tab(tab)
         if self.single_file:
             self.update_window_title(dirty)
         if tab is self.current_tab():
@@ -1144,7 +1277,7 @@ class MarkdownViewer(QMainWindow):
         else:
             self.archive_btn.setToolTip(
                 "Archive this document — it moves to the archive/ folder and "
-                f"leaves the tab bar. {ARCHIVE_SHORTCUT} archives without asking.")
+                f"leaves the explorer. {ARCHIVE_SHORTCUT} archives without asking.")
 
     def toggle_archive(self):
         if self.single_file:
@@ -1172,69 +1305,362 @@ class MarkdownViewer(QMainWindow):
         self.archive_drawer.hide()
         self.update_archive_ui()
 
-    def show_tab_menu(self, position):
-        index = self.tabs.tabBar().tabAt(position)
-        if index < 0:
-            return
-        tab = self.tabs.widget(index)
+    # --- Explorer ---
 
+    def refresh_explorer(self):
+        if self.single_file:
+            return
+        documents = [(None if tab.file_path is None else self.relpath(tab.file_path), tab)
+                     for tab in self.document_tabs()]
+        self.explorer.populate(self._folders, documents, self.current_tab())
+
+    def show_document(self, tab):
+        """The explorer picked a document: bring it to the front."""
+        if self.tabs.indexOf(tab) >= 0:
+            self.tabs.setCurrentWidget(tab)
+
+    def toggle_explorer(self):
+        if self.single_file or not self.docs_path:
+            return
+        visible = not self.explorer.isVisible()
+        self.explorer.setVisible(visible)
+        self.settings.setValue("explorer_visible", visible)
+
+    def focus_explorer(self):
+        if self.single_file or not self.docs_path:
+            return
+        if not self.explorer.isVisible():
+            self.toggle_explorer()
+        self.explorer.tree.setFocus()
+
+    def save_explorer_width(self, *_):
+        if self.explorer.isVisible():
+            self.settings.setValue("explorer_width", self.sidebar_split.sizes()[0])
+
+    def save_expanded_folders(self):
+        if self.single_file or not self.docs_path:
+            return
+        self.settings.setValue("explorer_expanded/" + self.settings_key(),
+                               sorted(f for f in self.explorer.expanded if isinstance(f, str)))
+
+    def restore_expanded_folders(self):
+        if self.single_file or not self.docs_path:
+            self.explorer.expanded = set()
+            return
+        saved = self.settings.value("explorer_expanded/" + self.settings_key(), [])
+        if isinstance(saved, str):
+            # QSettings hands back a lone value without its list
+            saved = [saved]
+        self.explorer.expanded = {f for f in saved or [] if isinstance(f, str) and f}
+
+    def settings_key(self):
+        """The docs folder as a settings key: QSettings treats "/" as nesting."""
+        return self.docs_path.replace("\\", "/").strip("/").replace("/", "|")
+
+    def explorer_hover_text(self, item):
+        kind, payload = item.data(0, KIND), item.data(0, PAYLOAD)
+        if kind == FOLDER:
+            count = sum(1 for tab in self.document_tabs()
+                        if tab.file_path and is_within(self.relpath(tab.file_path), payload))
+            return f"{payload}\n{count} document{'s' if count != 1 else ''}"
+        if payload.file_path is None:
+            return f"Not saved yet\nSave it (Ctrl+S), or close it (Ctrl+W)"
+        text = payload.hover_text()
+        rel = self.relpath(payload.file_path)
+        return f"{rel}\n{text}" if text else rel
+
+    def where(self, folder):
+        """A folder, relative to the docs folder, as a message names it."""
+        return f"the “{folder}” folder" if folder else "the docs folder"
+
+    def show_explorer_menu(self, position):
+        tree = self.explorer.tree
+        item = tree.itemAt(position)
         menu = ContextMenu(self)
         menu.setToolTipsVisible(True)
-        is_document = isinstance(tab, DocumentTab)
-        rename = menu.addAction(
-            f"Rename “{tab.title}”\t{RENAME_SHORTCUT}" if is_document
-            else f"Rename\t{RENAME_SHORTCUT}")
         muted = self.is_dark and '#9aa5b1' or '#5d6d7e'
-        rename.setIcon(svg_icon("edit", muted, 15))
-        if is_document:
-            rename.triggered.connect(lambda _, t=tab: self.rename_tab(t))
+        danger = self.is_dark and '#e06c75' or '#c0392b'
+        kind = item.data(0, KIND) if item is not None else None
+
+        if kind == DOCUMENT:
+            self.add_document_actions(menu, item.data(0, PAYLOAD), item, muted, danger)
         else:
-            rename.setEnabled(False)
-        archive = menu.addAction(
-            f"Archive “{tab.title}”\t{ARCHIVE_SHORTCUT}" if is_document
-            else f"Archive\t{ARCHIVE_SHORTCUT}")
-        archive.setIcon(svg_icon("archive", muted, 15))
-        # A never-saved document has no file to archive, and a dialog would be
-        # the wrong place to learn that, so the entry stays visibly disabled
-        if is_document and tab.file_path is not None:
-            archive.triggered.connect(lambda _, t=tab: self.archive_tab(t))
-        else:
-            archive.setEnabled(False)
-            archive.setToolTip("Save this document before archiving it")
-        copy_path = menu.addAction("Copy file path")
-        copy_path.setIcon(svg_icon("copy", muted, 15))
-        if is_document and tab.file_path is not None:
-            copy_path.triggered.connect(
-                lambda _, p=tab.file_path, i=index: self.copy_tab_path(p, i))
-        else:
-            copy_path.setEnabled(False)
-            copy_path.setToolTip("Save this document to give it a file path")
-        menu.addSeparator()
-        delete = menu.addAction(
-            f"Delete “{tab.title}”…" if is_document else "Delete…")
-        delete.setIcon(svg_icon("discard", self.is_dark and '#e06c75' or '#c0392b', 15))
-        if is_document and tab.file_path is not None and not self.single_file:
-            delete.triggered.connect(lambda _, t=tab: self.delete_tab(t))
-        else:
-            delete.setEnabled(False)
-            if is_document and tab.file_path is None:
-                delete.setToolTip("Never saved: close it with its ✕ instead")
+            folder = item.data(0, PAYLOAD) if kind == FOLDER else ""
+            new_doc = menu.addAction("New document here" if kind == FOLDER
+                                     else "New document\tCtrl+N")
+            new_doc.setIcon(svg_icon("file-plus", muted, 15))
+            new_doc.triggered.connect(lambda: self.new_document(folder))
+            new_folder = menu.addAction("New folder here…" if kind == FOLDER
+                                        else "New folder…")
+            new_folder.setIcon(svg_icon("folder-plus", muted, 15))
+            new_folder.triggered.connect(lambda: self.new_folder(folder))
+            menu.addSeparator()
+            if kind == FOLDER:
+                rename = menu.addAction("Rename folder…\tF2")
+                rename.setIcon(svg_icon("edit", muted, 15))
+                rename.triggered.connect(lambda: self.rename_folder(folder))
+                copy_path = menu.addAction("Copy folder path")
+                copy_path.setIcon(svg_icon("copy", muted, 15))
+                copy_path.triggered.connect(
+                    lambda: self.copy_path(self.folder_path(folder), item, "Folder path copied"))
+                menu.addSeparator()
+                delete = menu.addAction(f"Delete folder “{os.path.basename(folder)}”…\tDel")
+                delete.setIcon(svg_icon("discard", danger, 15))
+                delete.triggered.connect(lambda: self.delete_folder(folder))
+            else:
+                collapse = menu.addAction("Collapse all folders")
+                collapse.setIcon(svg_icon("minus-square", muted, 15))
+                collapse.triggered.connect(self.explorer.collapse_all)
         menu.addSeparator()
         browse = menu.addAction(
             ("Hide archived documents" if self.archive_drawer.isVisible()
              else "Show archived documents") + f"\t{DRAWER_SHORTCUT}")
         browse.setIcon(svg_icon("unarchive", muted, 15))
         browse.triggered.connect(self.toggle_archive)
-        menu.exec(self.tabs.tabBar().mapToGlobal(position))
+        menu.exec(tree.viewport().mapToGlobal(position))
 
-    def copy_tab_path(self, path, index):
+    def add_document_actions(self, menu, tab, item, muted, danger):
+        rename = menu.addAction(f"Rename “{tab.title}”\t{RENAME_SHORTCUT}")
+        rename.setIcon(svg_icon("edit", muted, 15))
+        rename.triggered.connect(lambda: self.rename_tab(tab))
+        if tab.file_path is None:
+            close = menu.addAction("Close\tCtrl+W")
+            close.setIcon(svg_icon("cancel", muted, 15))
+            close.triggered.connect(lambda: self.close_tab(tab))
+            return
+        archive = menu.addAction(f"Archive “{tab.title}”\t{ARCHIVE_SHORTCUT}")
+        archive.setIcon(svg_icon("archive", muted, 15))
+        archive.triggered.connect(lambda: self.archive_tab(tab))
+        copy_path = menu.addAction("Copy file path")
+        copy_path.setIcon(svg_icon("copy", muted, 15))
+        copy_path.triggered.connect(
+            lambda: self.copy_path(tab.file_path, item, "File path copied"))
+        menu.addSeparator()
+        delete = menu.addAction(f"Delete “{tab.title}”…\tDel")
+        delete.setIcon(svg_icon("discard", danger, 15))
+        delete.triggered.connect(lambda: self.delete_tab(tab))
+
+    def copy_path(self, path, item, note):
         QApplication.clipboard().setText(path)
-        # Just under the tab the menu was opened on, so the note reads as
-        # belonging to that document
-        bar = self.tabs.tabBar()
-        rect = bar.tabRect(index)
-        anchor = bar.mapTo(self, rect.bottomLeft())
-        show_toast(self, "File path copied", anchor, below=True)
+        # Just under the row the menu was opened on, so the note reads as
+        # belonging to it
+        tree = self.explorer.tree
+        rect = tree.visualItemRect(item)
+        anchor = tree.viewport().mapTo(self, rect.bottomLeft())
+        show_toast(self, note, anchor, below=True)
+
+    def explorer_selection(self):
+        item = self.explorer.tree.currentItem()
+        if item is None:
+            return None, None
+        return item.data(0, KIND), item.data(0, PAYLOAD)
+
+    def delete_explorer_selection(self):
+        kind, payload = self.explorer_selection()
+        if kind == FOLDER:
+            self.delete_folder(payload)
+        elif kind == DOCUMENT:
+            if payload.file_path is None:
+                self.close_tab(payload)
+            else:
+                self.delete_tab(payload)
+
+    def rename_explorer_selection(self):
+        kind, payload = self.explorer_selection()
+        if kind == FOLDER:
+            self.rename_folder(payload)
+        elif kind == DOCUMENT:
+            self.rename_tab(payload)
+
+    # --- Folders ---
+
+    def folder_name_problem(self, parent, name):
+        """Why `name` can't be a new folder in `parent`, or None if it can."""
+        if not name:
+            return "Give the folder a name."
+        if "/" in name or "\\" in name or name in (".", ".."):
+            return "A name can't contain slashes."
+        if name.startswith("."):
+            return "A name can't start with a dot: the folder would be hidden."
+        if not parent and name == ARCHIVE_DIRNAME:
+            return (f"“{ARCHIVE_DIRNAME}” is where archived documents are kept. "
+                    "Pick another name.")
+        if os.path.lexists(os.path.join(self.folder_path(parent), name)):
+            return f"“{name}” already exists in {self.where(parent)}. Pick another name."
+        return None
+
+    def new_folder(self, parent=None):
+        """Make a subfolder to group documents in."""
+        if self.single_file or not self.docs_path:
+            return
+        if parent is None:
+            parent = self.explorer.current_folder()
+        typed, problem = "", None
+        while True:
+            typed = ask_folder_name(self, typed, self.colors, self.is_dark, problem,
+                                    within=parent)
+            if typed is None:
+                return
+            name = typed.strip()
+            problem = self.folder_name_problem(parent, name)
+            if problem is None:
+                break
+        rel = f"{parent}/{name}" if parent else name
+        try:
+            os.mkdir(self.folder_path(rel))
+        except OSError as e:
+            self.message("Could not make the folder", str(e), ERROR)
+            return
+        if parent:
+            self.explorer.expanded.add(parent)
+        self.load_docs()
+        self.explorer.select_folder(rel)
+        self.explorer.tree.setFocus()
+
+    def rename_folder(self, rel):
+        parent, old_name = parent_folder(rel), os.path.basename(rel)
+        typed, problem = None, None
+        while True:
+            typed = ask_folder_name(self, old_name, self.colors, self.is_dark, problem,
+                                    rename=True, suggested=typed)
+            if typed is None:
+                return
+            name = typed.strip()
+            if name == old_name:
+                return
+            problem = self.folder_name_problem(parent, name)
+            if problem is None:
+                break
+        new_rel = f"{parent}/{name}" if parent else name
+        if self.move_path(self.folder_path(rel), self.folder_path(new_rel),
+                          "Could not rename the folder"):
+            self.follow_folder(rel, new_rel)
+            self.load_docs()
+            self.explorer.select_folder(new_rel)
+
+    def follow_folder(self, old, new):
+        """Keep the folders that were open, open, under a folder's new path."""
+        self.explorer.expanded = {
+            new + f[len(old):] if is_within(f, old) else f for f in self.explorer.expanded}
+        self.save_expanded_folders()
+
+    def delete_folder(self, rel):
+        """Move a folder and everything in it to the trash, after asking."""
+        path = self.folder_path(rel)
+        inside = [tab for tab in self.document_tabs()
+                  if tab.file_path and is_within(self.relpath(tab.file_path), rel)]
+        dirty = any(tab.is_dirty() for tab in inside)
+        if not ask_delete_folder(self, os.path.basename(rel), len(inside),
+                                 self.colors, self.is_dark, dirty):
+            return
+        moved, _ = QFile.moveToTrash(path)
+        if not moved:
+            self.message("Could not delete",
+                         f"Could not move the folder to the trash:\n{path}", ERROR)
+            return
+        for tab in inside:
+            # The edits go with the files: left dirty, the tabs would offer to
+            # save them as they close, and saving would bring the files back
+            if tab.is_dirty():
+                tab.revert()
+            self.settings.remove(zoom_key(tab.file_path))
+            self._encoding_prompted.pop(tab.file_path, None)
+        self.load_docs()
+
+    def move_item(self, kind, payload, target, before=None):
+        """Move a document or a folder into the folder `target`, as a drag asks.
+
+        A document goes in front of the document `before` there, relative to
+        the docs folder, or with None to the end of the folder.
+        """
+        if kind == DOCUMENT:
+            source, name = payload.file_path, os.path.basename(payload.file_path)
+            title = payload.title
+        else:
+            source, name = self.folder_path(payload), os.path.basename(payload)
+            title = name
+        if source is None:
+            return
+        destination = os.path.join(self.folder_path(target), name)
+        if os.path.lexists(destination):
+            self.message("Could not move",
+                         f"{self.where(target)[0].upper()}{self.where(target)[1:]} "
+                         f"already has a “{name}”. Rename one of them first.")
+            return
+        if kind == DOCUMENT and self.archive_store.reserves(target, name):
+            self.message("Could not move", self.archived_name_problem(name))
+            return
+        if kind == FOLDER and not target and name == ARCHIVE_DIRNAME:
+            self.message("Could not move",
+                         f"“{ARCHIVE_DIRNAME}” at the top of the docs folder is "
+                         "where archived documents are kept. Rename this folder first.")
+            return
+        if not self.move_path(source, destination, f"Could not move “{title}”"):
+            return
+        new_rel = f"{target}/{name}" if target else name
+        if kind == FOLDER:
+            self.follow_folder(payload, new_rel)
+        else:
+            self.place_document(new_rel, before)
+        if target:
+            # Show where it went
+            self.explorer.expanded.add(target)
+            self.save_expanded_folders()
+        self.load_docs()
+        if kind == FOLDER:
+            self.explorer.select_folder(new_rel)
+
+    def move_path(self, old, new, failure):
+        """Rename a file or folder, carrying its open documents along.
+
+        Documents keep their unsaved edits, zoom and place; only the path
+        they save to changes. False if the move failed (and was reported).
+        """
+        moving = [tab for tab in self.document_tabs()
+                  if tab.file_path and (tab.file_path == old
+                                        or tab.file_path.startswith(old + os.sep))]
+        before = {}
+        for tab in moving:
+            try:
+                before[tab] = disk_version(tab.file_path)
+            except OSError:
+                before[tab] = None
+        try:
+            os.rename(old, new)
+        except OSError as e:
+            self.message(failure, str(e), ERROR)
+            return False
+        if not self.single_file:
+            self.follow_document_order(self.relpath(old), self.relpath(new))
+
+        for tab in moving:
+            old_path = tab.file_path
+            new_path = new + old_path[len(old):]
+            version = before[tab]
+            if version is not None and tab.editor_version == version:
+                # Moving updates ctime. Keep a previously current editor current.
+                try:
+                    after = disk_version(new_path)
+                except OSError:
+                    after = None
+                if after is not None and version[:-1] == after[:-1]:
+                    tab.editor_version = after
+            old_key, new_key = zoom_key(old_path), zoom_key(new_path)
+            if self.settings.contains(old_key):
+                self.settings.setValue(new_key, self.settings.value(old_key))
+            else:
+                self.settings.remove(new_key)
+            self.settings.remove(old_key)
+            tab.file_path = new_path
+            if tab.browser is not None:
+                tab.browser.file_path = new_path
+            if old_path in self._encoding_prompted:
+                self._encoding_prompted[new_path] = self._encoding_prompted.pop(old_path)
+        current = self.current_tab()
+        if current in moving:
+            # Reopen on it, at its new path
+            self.save_last_tab(self.tabs.indexOf(current))
+        return True
 
     # --- Rename ---
 
@@ -1244,7 +1670,7 @@ class MarkdownViewer(QMainWindow):
             self.rename_tab(tab)
 
     def rename_tab(self, tab):
-        """Rename a document's file in the docs folder.
+        """Rename a document's file, in the folder it is in.
 
         Unsaved edits stay in the editor: only the file's name changes. A
         never-saved document just gets a new tab label, which Save then
@@ -1258,7 +1684,7 @@ class MarkdownViewer(QMainWindow):
             if typed is None:
                 return
             title = typed.strip()
-            # The tab bar lists *.md, so that is the extension it keeps
+            # The explorer lists *.md, so that is the extension it keeps
             if title.lower().endswith(".md"):
                 title = title[:-3].rstrip()
             name = title + ".md"
@@ -1270,15 +1696,16 @@ class MarkdownViewer(QMainWindow):
                 problem = "A name can't contain slashes."
             elif tab.file_path is None:
                 if any(t.title == title for t in self.document_tabs() if t is not tab):
-                    problem = f"Another tab is already called “{title}”."
+                    problem = f"Another unsaved document is already called “{title}”."
                 else:
                     break
             else:
-                new_path = os.path.join(self.docs_path, name)
+                folder = self.tab_folder(tab)
+                new_path = os.path.join(os.path.dirname(tab.file_path), name)
                 if os.path.exists(new_path) and not self.same_file(new_path, tab.file_path):
-                    problem = (f"“{name}” already exists in the docs folder. "
+                    problem = (f"“{name}” already exists in {self.where(folder)}. "
                                "Pick another name.")
-                elif self.archive_store.is_archived(name):
+                elif self.archive_store.reserves(folder, name):
                     problem = self.archived_name_problem(name)
                 else:
                     break
@@ -1288,48 +1715,18 @@ class MarkdownViewer(QMainWindow):
             self.on_dirty_changed(tab)
             return
 
-        old_path = tab.file_path
-        try:
-            before = disk_version(old_path)
-            os.rename(old_path, new_path)
-        except OSError as e:
-            self.message("Could not rename the file", str(e), ERROR)
+        if not self.move_path(tab.file_path, new_path, "Could not rename the file"):
             return
-
-        if before is not None and tab.editor_version == before:
-            # Renaming updates ctime. Keep a previously current editor current.
-            try:
-                after = disk_version(new_path)
-            except OSError:
-                after = None
-            if after is not None and before[:-1] == after[:-1]:
-                tab.editor_version = after
-
-        old_key, new_key = zoom_key(old_path), zoom_key(new_path)
-        if self.settings.contains(old_key):
-            self.settings.setValue(new_key, self.settings.value(old_key))
-        else:
-            self.settings.remove(new_key)
-        self.settings.remove(old_key)
-        tab.file_path = new_path
-        if tab.browser is not None:
-            tab.browser.file_path = new_path
         tab.title = title
-        if old_path in self._encoding_prompted:
-            self._encoding_prompted[new_path] = self._encoding_prompted.pop(old_path)
         self.on_dirty_changed(tab)
-        # Keep its place in the tab bar, and reopen on it if it was in front
-        self.save_tab_order()
-        if tab is self.current_tab():
-            self.save_last_tab(self.tabs.indexOf(tab))
-        # Re-arm the watcher on the new path
+        # Re-arm the watcher on the new path, and re-sort the explorer
         self.load_docs()
 
     @staticmethod
     def archived_name_problem(name):
         # Taking it would leave the archived one nowhere to come back to
-        return (f"An archived document is called “{name}”. Pick another name, "
-                "or unarchive or delete that one first.")
+        return (f"An archived document called “{name}” comes back here when it "
+                "is unarchived. Pick another name, or unarchive or delete that one first.")
 
     @staticmethod
     def same_file(a, b):
@@ -1362,7 +1759,7 @@ class MarkdownViewer(QMainWindow):
         self.archive_tab(tab)
 
     def archive_tab(self, tab):
-        """Move a document into the archive folder, out of the tab bar."""
+        """Move a document into the archive folder, out of the explorer."""
         if tab.file_path is None:
             return
         # The tab is about to disappear, so settle its edits first
@@ -1370,7 +1767,7 @@ class MarkdownViewer(QMainWindow):
             return
         name = os.path.basename(tab.file_path)
         try:
-            self.archive_store.archive(name)
+            self.archive_store.archive(self.relpath(tab.file_path))
         except ArchiveError as e:
             self.message("Could not archive", str(e), ERROR)
             return
@@ -1423,13 +1820,15 @@ class MarkdownViewer(QMainWindow):
         self.load_docs()
         return True
 
-    def on_unarchived(self, name):
-        """A document came back out of the drawer; put its tab back."""
+    def on_unarchived(self, relpath):
+        """A document came back out of the drawer; bring it to the front."""
+        if parent_folder(relpath):
+            self.explorer.expanded.add(parent_folder(relpath))
         self.load_docs()
-        title = display_title(name)
-        for i in range(self.tabs.count()):
-            if self.tab_title(i) == title:
-                self.tabs.setCurrentIndex(i)
+        path = self.abs_path(relpath)
+        for tab in self.document_tabs():
+            if tab.file_path == path:
+                self.tabs.setCurrentWidget(tab)
                 break
 
     def closeEvent(self, event):

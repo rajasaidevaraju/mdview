@@ -15,7 +15,7 @@ import tempfile
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from functools import lru_cache
 from pathlib import Path
-from threading import Lock, Timer, current_thread
+from threading import Lock, Thread, Timer, current_thread
 from typing import NamedTuple
 from weakref import WeakValueDictionary
 
@@ -276,6 +276,33 @@ def render_svg(source, theme):
     return polish(svg, page)
 
 
+def _end_with_app(app_pid):
+    """Pool initializer: end this drawing process when the app ends.
+
+    A clean quit shuts the pool down, but a crash leaves nobody to: the
+    processes would linger, holding their memory, until logout.
+    """
+    def watch():
+        try:
+            import select
+            # Readable once the app has exited
+            select.select([os.pidfd_open(app_pid)], [], [])
+        except (AttributeError, OSError):
+            # No pidfd here (or the app is gone already): look now and then
+            import time
+            while True:
+                try:
+                    os.kill(app_pid, 0)
+                except ProcessLookupError:
+                    break
+                except OSError:
+                    pass
+                time.sleep(2)
+        os._exit(0)
+
+    Thread(target=watch, daemon=True, name="mdview-app-watch").start()
+
+
 def _acquire_pool():
     """The drawing processes, started if need be; pair with _release_pool."""
     global _pool, _pool_users, _idle_timer
@@ -289,7 +316,8 @@ def _acquire_pool():
             import multiprocessing
             # Not fork: forking a process that runs Qt's threads is unsafe
             method = "forkserver" if "forkserver" in multiprocessing.get_all_start_methods() else "spawn"
-            _pool = ProcessPoolExecutor(DRAWERS, mp_context=multiprocessing.get_context(method))
+            _pool = ProcessPoolExecutor(DRAWERS, mp_context=multiprocessing.get_context(method),
+                                        initializer=_end_with_app, initargs=(os.getpid(),))
         _pool_users += 1
         return _pool
 

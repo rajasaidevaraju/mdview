@@ -14,8 +14,11 @@ from PyQt6.QtGui import (QBrush, QColor, QDesktopServices, QFontMetricsF, QIcon,
                          QTextTable)
 from PyQt6.QtWidgets import QApplication, QTextBrowser, QToolTip
 
+from .code_blocks import (CODE_PADDING, CODE_RADIUS, block_text, find_code_blocks,
+                          line_text, pad_code_blocks, parse_assignment)
 from .context_menu import ContextMenu
 from .fonts import MONO_FALLBACK, mono_family
+from .icons import svg_icon
 from .paths import MEDIA_DIR
 from .render import convert_markdown, preview_worker
 from .toast import show_toast
@@ -75,6 +78,31 @@ BULLET_STYLES = (QTextListFormat.Style.ListDisc, QTextListFormat.Style.ListCircl
 # (gap between bullet and text, diameter) as fractions of the font's height
 BULLET_GAP = 0.6
 BULLET_SIZE = 0.3
+
+
+# The copy button in a hovered code block's top-right corner
+COPY_BUTTON = 26
+COPY_BUTTON_INSET = 7
+COPY_ICON = 15
+# How long the button shows a tick after copying
+COPIED_MS = 1200
+
+
+class CopySpan:
+    """A run of text a click copies, shaped like a QTextFragment for the
+    hover code. Its highlight says what a click takes: no hint is shown."""
+
+    def __init__(self, position, length, text):
+        self._position, self._length, self._text = position, length, text
+
+    def position(self):
+        return self._position
+
+    def length(self):
+        return self._length
+
+    def text(self):
+        return self._text
 
 
 def zoom_key(path):
@@ -161,6 +189,19 @@ class MarkdownBrowser(QTextBrowser):
         self.heading_colors = None
         self._heading_rules = None
         self._bullets = None
+        # Fenced code blocks, their boxes (document coordinates, made on
+        # demand), the one under the pointer and the one whose button was
+        # pressed or just copied
+        self._code_blocks = []
+        self._code_rects = None
+        self._hover_code = None
+        self._button_press = None
+        self._copied_code = None
+        self._copied_timer = QTimer(self)
+        self._copied_timer.setSingleShot(True)
+        self._copied_timer.setInterval(COPIED_MS)
+        self._copied_timer.timeout.connect(self._end_copied)
+        self.code_colors = None
         self.document().setDocumentMargin(DOCUMENT_MARGIN)
         # (key, rects) for the last span measured: the hovered chip is
         # measured on every mouse move and every paint
@@ -368,6 +409,9 @@ class MarkdownBrowser(QTextBrowser):
         if 'data-mdview-mermaid=' in html:
             html = DIAGRAM_BLOCK.sub(placeholder, html)
         super().setHtml(html)
+        self._hover_code = self._copied_code = self._button_press = None
+        self._code_blocks = find_code_blocks(self.document())
+        pad_code_blocks(self.document(), self._code_blocks)
         self._color_list_markers()
         if placeholders:
             from .mermaid import load_diagram, worker
@@ -574,6 +618,7 @@ class MarkdownBrowser(QTextBrowser):
         for action in standard.actions():
             action.setIcon(QIcon())
         menu = ContextMenu(self)
+        self._add_code_actions(menu, event.pos())
         diagram = self.diagram_at(event.pos())
         if diagram is not None:
             pos = event.pos()
@@ -596,6 +641,30 @@ class MarkdownBrowser(QTextBrowser):
         menu.exec(event.globalPos())
         standard.deleteLater()
 
+    def _add_code_actions(self, menu, pos):
+        """Copy the code block under `pos`. An env block gets no entries: its
+        hover highlight already shows what a click copies."""
+        index = self.code_block_at(pos)
+        if index is None:
+            return
+        code = self._code_blocks[index]
+        if code.assignments:
+            return
+        text = block_text(self.document(), code)
+        menu.addAction("Copy Code Block").triggered.connect(
+            lambda: self._copy(text, pos, "Code block copied"))
+        menu.addSeparator()
+
+    def _copy(self, text, pos, label=None):
+        clipboard = QApplication.clipboard()
+        if clipboard is None:
+            return
+        clipboard.setText(text)
+        if label:
+            show_toast(self.viewport(), label, pos)
+        else:
+            self._show_copied_toast(pos, text)
+
     def mouseMoveEvent(self, event):
         # The base class resets the cursor (I-beam / hand over links) on
         # every move, so re-apply the pointer when hovering copyable code
@@ -605,10 +674,12 @@ class MarkdownBrowser(QTextBrowser):
             if viewport is None:
                 return
             pos = event.position().toPoint()
-            target = self._copy_target_at(pos)
+            self._set_hover_code(self.code_block_at(pos))
+            on_button = self.copy_button_at(pos) is not None
+            target = None if on_button else self._copy_target_at(pos)
             self._set_code_highlight(target[0] if target else None)
             self._show_copy_hint(target, event.globalPosition().toPoint())
-            if target is not None:
+            if target is not None or on_button:
                 viewport.setCursor(Qt.CursorShape.PointingHandCursor)
             elif not self.anchorAt(pos):
                 # Links keep the hand cursor set by the base class
@@ -640,17 +711,168 @@ class MarkdownBrowser(QTextBrowser):
         """Spell out what a copy link will copy; its label doesn't say."""
         # Driven with showText rather than a tooltip property: a property only
         # decides what the NEXT tooltip says, leaving the visible one on screen
-        if target is None or target[1] == target[0].text():
+        hint = None
+        if target is not None and target[1] != target[0].text():
+            hint = target[1]
+        if hint is None:
             QToolTip.hideText()
             return
         rects = self._hover_rects()
         # Qt hides the hint by itself once the pointer leaves this rect
-        QToolTip.showText(global_pos, target[1], self.viewport(),
+        QToolTip.showText(global_pos, hint, self.viewport(),
                           rects[0] if rects else QRect())
 
     def _clear_hover(self):
         self._set_code_highlight(None)
+        self._set_hover_code(None)
         QToolTip.hideText()
+
+    # --- Code blocks ---
+
+    def apply_code_colors(self, border, icon):
+        """The outline of code blocks' boxes, and the copy button's icon colour."""
+        self.code_colors = (QColor(border), QColor(icon))
+        viewport = self.viewport()
+        if viewport is not None:
+            viewport.update()
+
+    def code_rects(self):
+        """Each code block's box, in document coordinates."""
+        if self._code_rects is None:
+            document = self.document()
+            layout = document.documentLayout()
+            rects = []
+            for code in self._code_blocks:
+                first = document.findBlockByNumber(code.first)
+                last = document.findBlockByNumber(code.last)
+                top = layout.blockBoundingRect(first)
+                bottom = layout.blockBoundingRect(last)
+                # The block's rect starts at the block's left but is only as
+                # wide as its text, between the margins the padding is in
+                left = top.left() + first.blockFormat().leftMargin() - CODE_PADDING
+                rects.append(QRectF(left, top.top() - CODE_PADDING,
+                                    top.width() + 2 * CODE_PADDING,
+                                    bottom.bottom() - top.top() + 2 * CODE_PADDING))
+            self._code_rects = rects
+        return self._code_rects
+
+    def _scroll_offset(self):
+        return QPointF(-self.horizontalScrollBar().value(), -self.verticalScrollBar().value())
+
+    def code_block_at(self, pos):
+        """The index of the code block whose box holds viewport `pos`, or None."""
+        point = QPointF(pos) - self._scroll_offset()
+        for index, rect in enumerate(self.code_rects()):
+            if rect.contains(point):
+                return index
+        return None
+
+    def _copy_button_rect(self, index):
+        rect = self.code_rects()[index].translated(self._scroll_offset())
+        return QRectF(rect.right() - COPY_BUTTON_INSET - COPY_BUTTON,
+                      rect.top() + COPY_BUTTON_INSET, COPY_BUTTON, COPY_BUTTON)
+
+    def copy_button_at(self, pos):
+        """The index of the code block whose copy button is at `pos`, or None."""
+        index = self.code_block_at(pos)
+        if index is not None and self._copy_button_rect(index).contains(QPointF(pos)):
+            return index
+        return None
+
+    def _set_hover_code(self, index):
+        if index == self._hover_code:
+            return
+        self._hover_code = index
+        viewport = self.viewport()
+        if viewport is not None:
+            viewport.update()
+
+    def _end_copied(self):
+        self._copied_code = None
+        viewport = self.viewport()
+        if viewport is not None:
+            viewport.update()
+
+    def copy_code_block(self, index, pos=None):
+        clipboard = QApplication.clipboard()
+        if clipboard is None:
+            return
+        clipboard.setText(block_text(self.document(), self._code_blocks[index]))
+        # The button says it worked, for a moment
+        self._copied_code = index
+        self._copied_timer.start()
+        if pos is not None:
+            show_toast(self.viewport(), "Code block copied", pos)
+        self.viewport().update()
+
+    def _assignment_target_at(self, pos):
+        """In a block of KEY=value lines: the key, value or whole line under
+        `pos`, as (CopySpan, text to copy), or None."""
+        index = self.code_block_at(pos)
+        if index is None or not self._code_blocks[index].assignments:
+            return None
+        code = self._code_blocks[index]
+        cursor = self.cursorForPosition(pos)
+        block = cursor.block()
+        if not code.first <= block.blockNumber() <= code.last:
+            return None
+        # Only a pointer on the line's own height: cursorForPosition snaps
+        # from the padding to the nearest line
+        line_box = self.document().documentLayout().blockBoundingRect(block).translated(
+            self._scroll_offset())
+        if not line_box.top() <= pos.y() <= line_box.bottom():
+            return None
+        text = line_text(block)
+        parts = parse_assignment(text)
+        if parts is None:
+            return None
+        start = block.position()
+        spans = [CopySpan(start + parts.key_start, parts.key_end - parts.key_start,
+                          parts.key)]
+        if parts.value:
+            spans.append(CopySpan(start + parts.value_start,
+                                  parts.value_end - parts.value_start,
+                                  parts.value))
+        for span in spans:
+            if any(rect.contains(pos) for rect in
+                   self._span_rects(span.position(), span.length(), padding=1)):
+                return span, span.text()
+        stripped = text.strip()
+        lead = len(text) - len(text.lstrip())
+        line = CopySpan(start + lead, len(stripped), stripped)
+        return line, stripped
+
+    def _paint_code_boxes(self, painter):
+        offset = self._scroll_offset()
+        visible = QRectF(self.viewport().rect())
+        border = self.code_colors[0] if self.code_colors else None
+        for code, rect in zip(self._code_blocks, self.code_rects()):
+            rect = rect.translated(offset)
+            if not rect.intersects(visible):
+                continue
+            painter.setBrush(code.background)
+            painter.setPen(QPen(border, 1) if border is not None else Qt.PenStyle.NoPen)
+            painter.drawRoundedRect(rect.adjusted(0.5, 0.5, -0.5, -0.5), CODE_RADIUS, CODE_RADIUS)
+
+    def _paint_copy_button(self, painter):
+        index = self._copied_code if self._copied_code is not None else self._hover_code
+        if index is None or index >= len(self._code_blocks):
+            return
+        border, icon_color = self.code_colors or (QColor("#d0d0d0"), QColor("#616161"))
+        rect = self._copy_button_rect(index)
+        cursor = self.viewport().mapFromGlobal(self.cursor().pos())
+        hovered = rect.contains(QPointF(cursor))
+        fill = QColor(self._code_blocks[index].background)
+        if hovered:
+            fill = fill.darker(108) if fill.lightness() > 128 else fill.lighter(140)
+        painter.setBrush(fill)
+        painter.setPen(QPen(border, 1))
+        painter.drawRoundedRect(rect.adjusted(0.5, 0.5, -0.5, -0.5), 6, 6)
+        copied = index == self._copied_code
+        color = QColor(self.code_hover_color) if copied else icon_color
+        icon = svg_icon("check" if copied else "copy", color.name(), COPY_ICON)
+        inset = (COPY_BUTTON - COPY_ICON) / 2
+        icon.paint(painter, rect.adjusted(inset, inset, -inset, -inset).toAlignedRect())
 
     def apply_hover_colors(self, color):
         self.code_hover_color = color
@@ -751,6 +973,7 @@ class MarkdownBrowser(QTextBrowser):
         self._heading_rules = None
         self._bullets = None
         self._span_cache = None
+        self._code_rects = None
 
     def event(self, event):
         result = super().event(event)
@@ -1008,10 +1231,21 @@ class MarkdownBrowser(QTextBrowser):
                              "Rendering diagram…")
 
     def paintEvent(self, event):
-        super().paintEvent(event)
         viewport = self.viewport()
+        if viewport is not None and self._code_blocks:
+            # Under the text: Qt draws the page with no background of its own
+            painter = QPainter(viewport)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            self._paint_code_boxes(painter)
+            painter.end()
+        super().paintEvent(event)
         if viewport is None:
             return
+        if self._hover_code is not None or self._copied_code is not None:
+            painter = QPainter(viewport)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            self._paint_copy_button(painter)
+            painter.end()
         if self._diagrams:
             painter = QPainter(viewport)
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -1043,10 +1277,24 @@ class MarkdownBrowser(QTextBrowser):
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
-            self._press_pos = event.position().toPoint()
+            pos = event.position().toPoint()
+            button = self.copy_button_at(pos)
+            if button is not None:
+                # The button's own click: no text selection starts under it
+                self._button_press = button
+                event.accept()
+                return
+            self._press_pos = pos
         super().mousePressEvent(event)
 
     def mouseReleaseEvent(self, event):
+        if self._button_press is not None:
+            pressed, self._button_press = self._button_press, None
+            pos = event.position().toPoint()
+            if event.button() == Qt.MouseButton.LeftButton and self.copy_button_at(pos) == pressed:
+                self.copy_code_block(pressed)
+            event.accept()
+            return
         # Read the selection before the base class runs: clicking a link makes
         # it select the anchor's text, which would look like a drag-selection
         dragged = self.textCursor().hasSelection()
@@ -1070,6 +1318,9 @@ class MarkdownBrowser(QTextBrowser):
 
     def _copy_target_at(self, pos):
         """The (fragment, text) a click at `pos` would copy, or None."""
+        target = self._assignment_target_at(pos)
+        if target is not None:
+            return target
         target = self._fragment_target_at(pos)
         # cursorForPosition snaps to the nearest character, so the blank rest
         # of a line resolves to the code at its end: only a pointer actually

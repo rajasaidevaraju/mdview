@@ -16,6 +16,8 @@ from .styles import primary_button_style
 ARCHIVE_SHORTCUT = "Ctrl+Shift+A"
 COPY_FOLDER_SHORTCUT = "Ctrl+Shift+C"
 DRAWER_SHORTCUT = "Ctrl+Shift+B"
+EXPLORER_SHORTCUT = "Ctrl+B"
+EXPLORER_FOCUS_SHORTCUT = "Ctrl+Shift+E"
 RENAME_SHORTCUT = "Ctrl+R"
 TAB_NUMBER_KEYS = "Ctrl+1–9"
 SHORTCUTS_SHORTCUT = "Ctrl+/"
@@ -30,8 +32,13 @@ SHORTCUTS = [
     ("Documents", ("Ctrl+E",), "Edit, or back to the rendered view", "toggle_edit_mode"),
     ("Documents", ("Ctrl+S",), "Save (while editing)", "save_current_file"),
     ("Documents", (RENAME_SHORTCUT,), "Rename this document", "rename_current"),
-    ("Documents", (TAB_NUMBER_KEYS,), "Go to tab 1 to 9", None),
+    ("Documents", (TAB_NUMBER_KEYS,), "Go to document 1 to 9", None),
     ("Documents", ("Ctrl+W",), "Close an unsaved document", "close_current_tab"),
+
+    ("Explorer", (EXPLORER_SHORTCUT,), "Show or hide the explorer", "toggle_explorer"),
+    ("Explorer", (EXPLORER_FOCUS_SHORTCUT,), "Go to the explorer", "focus_explorer"),
+    ("Explorer", ("F2",), "Rename the selected file or folder (in the explorer)", None),
+    ("Explorer", ("Del",), "Delete the selected file or folder (in the explorer)", None),
 
     ("Editing", ("Tab",), "Indent the selected lines", None),
     ("Editing", ("Shift+Tab",), "Unindent the selected lines", None),
@@ -57,7 +64,7 @@ SHORTCUTS = [
 ]
 
 # Where each group sits in the panel's two columns
-COLUMNS = (("Documents", "Editing", "App"), ("Find", "View", "Archive"))
+COLUMNS = (("Documents", "Explorer", "App"), ("Editing", "Find", "View", "Archive"))
 
 
 # Shortcuts that work before a docs folder has been chosen

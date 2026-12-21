@@ -101,6 +101,7 @@ class ArchiveDrawer(QWidget):
     theme — so the drawer asks for HTML through `render_html`.
     """
 
+    # The document's path, relative to the docs folder, now it is back
     unarchived = pyqtSignal(str)
     # The window confirms and does the deleting: it also owns the open tabs
     delete_requested = pyqtSignal(str)
@@ -191,6 +192,7 @@ class ArchiveDrawer(QWidget):
         self.preview.apply_hover_colors(colors['accent'])
         self.preview.apply_marker_color(colors['accent'], colors['text_muted'])
         self.preview.apply_heading_colors(colors['table_border'], colors['table_border'])
+        self.preview.apply_code_colors(colors['pre_border'], colors['text_muted'])
         self.preview.apply_table_colors(colors['html_bg'], table_border_color(is_dark))
         ratio = self.devicePixelRatioF()
         self.header_icon.setPixmap(svg_pixmap("archive", colors['accent'], 17, ratio))
@@ -244,7 +246,7 @@ class ArchiveDrawer(QWidget):
         name = self.selected_name()
         self.unarchive_btn.setEnabled(name is not None)
         self.unarchive_btn.setToolTip(
-            f"Bring “{display_title(name)}” back into the tab bar" if name
+            f"Bring “{display_title(name)}” back into the explorer" if name
             else "Select an archived document first")
         self.delete_btn.setEnabled(name is not None)
         self.delete_btn.setToolTip(
@@ -267,7 +269,9 @@ class ArchiveDrawer(QWidget):
             text = f"# Could not read this document\n\n`{path}`\n\n`{e}`"
         entry = next((e for e in self.store.entries() if e["file"] == name), None)
         stamp = format_archived_at(entry["archived_at"]) if entry else "Archived"
-        self.subtitle.setText(f"archive/{name}  ·  {stamp}")
+        origin = self.store.origin(name)
+        source = f"  ·  from {origin}/" if origin else ""
+        self.subtitle.setText(f"archive/{name}{source}  ·  {stamp}")
         # Lets relative links and images resolve as they do in a tab
         self.preview.file_path = path
         self.preview.setHtml(self.render_html(text))
@@ -316,12 +320,12 @@ class ArchiveDrawer(QWidget):
         row = self.list.currentRow()
         if self.store.is_archived(name):
             try:
-                self.store.unarchive(name)
+                relpath = self.store.unarchive(name)
             except ArchiveError as e:
                 show_message(self, "Could not unarchive", str(e),
                              self.colors, self.is_dark, ERROR)
                 return
-            self.unarchived.emit(name)
+            self.unarchived.emit(relpath)
         # Land on the neighbour so the drawer stays usable for a run of restores
         remaining = [e["file"] for e in self.store.entries()]
         follow = remaining[min(row, len(remaining) - 1)] if remaining else None
