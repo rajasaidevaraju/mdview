@@ -115,6 +115,22 @@ def app_stylesheet(colors, is_dark):
         }}
         QToolBar#mainToolbar {{
             spacing: 3px;
+            /* It is the title bar too: the window controls reach the edge */
+            padding: 3px 0 3px 8px;
+        }}
+        QPushButton[windowControl="true"] {{
+            background: transparent;
+            border: none;
+            border-radius: 0;
+        }}
+        QPushButton[windowControl="true"]:hover {{
+            background: {colors['btn_bg']};
+        }}
+        QPushButton[windowControl="true"]:pressed {{
+            background: {colors['btn_hover']};
+        }}
+        QPushButton#windowClose:hover, QPushButton#windowClose:pressed {{
+            background: #c42b1c;
         }}
         QToolBar#mainToolbar::separator {{
             background: {colors['divider']};
@@ -207,6 +223,13 @@ def app_stylesheet(colors, is_dark):
             border-radius: 5px;
             min-height: 18px;
         }}
+        QComboBox#themePicker {{
+            padding: 6px 22px 6px 9px;
+            min-width: 0px;
+        }}
+        QComboBox#themePicker QAbstractItemView::item {{
+            padding: 6px 9px;
+        }}
         QComboBox QAbstractItemView::item:hover,
         QComboBox QAbstractItemView::item:selected {{
             background-color: {colors['btn_hover']};
@@ -277,50 +300,46 @@ def app_stylesheet(colors, is_dark):
             border: none;
         }}
         #explorerTitle {{
-            color: {colors['text_muted']};
-            font-size: 11px;
-            font-weight: bold;
+            color: {colors['text_main']};
+            font-size: 13px;
+            font-weight: 600;
             background: transparent;
         }}
         QToolButton#explorerButton {{
             border: none;
-            border-radius: 5px;
+            border-radius: 6px;
             background: transparent;
             padding: 0px;
         }}
         QToolButton#explorerButton:hover {{
-            background-color: {colors['tab_hover_bg']};
+            background-color: {colors['btn_bg']};
         }}
         QToolButton#explorerButton:pressed {{
             background-color: {colors['btn_hover']};
         }}
+        /* Rows are drawn by the tree's delegate: a rounded pill each */
         #explorerTree {{
             background-color: {colors['bg_main']};
             color: {colors['text_main']};
             border: none;
             outline: none;
             font-size: 13px;
-            padding: 0px 6px 6px 6px;
-            /* Highlight the row's own pill, not the indent beside it */
+            padding: 0px 8px 8px 8px;
             show-decoration-selected: 0;
         }}
-        #explorerTree::item {{
-            padding: 3px 4px;
-            border-radius: 5px;
-        }}
-        #explorerTree::item:hover {{
-            background-color: {colors['tab_hover_bg']};
-        }}
-        #explorerTree::item:selected {{
-            background-color: {colors['tab_selected_bg']};
-            color: {colors['tab_selected_text']};
-        }}
+        /* Nothing in the indent: Qt would paint the selection there too,
+           a block bulging out of the row's pill */
         #explorerTree::branch,
         #explorerTree::branch:selected,
         #explorerTree::branch:hover {{
             background: transparent;
             border: none;
             image: none;
+        }}
+        #explorerTree::item,
+        #explorerTree::item:hover,
+        #explorerTree::item:selected {{
+            background: transparent;
         }}
         #sidebarSplit::handle {{
             background-color: {colors['border']};
@@ -439,23 +458,9 @@ def app_stylesheet(colors, is_dark):
             border: 1px solid {colors['accent']};
         }}
 
-        /* Archive: the status strip along the bottom and the drawer it opens */
-        #archiveStrip {{
-            background-color: {colors['toolbar_bg']};
-            border: none;
-            border-top: 1px solid {colors['border']};
-        }}
-        #archiveStrip:hover {{
-            background-color: {colors['btn_hover']};
-        }}
-        #archiveStrip QLabel {{
-            color: {colors['text_main']};
-            font-size: 12px;
-            background: transparent;
-        }}
-        #archiveStripHint {{
-            color: {colors['text_muted']};
-            font-size: 11px;
+        /* Archive: the toolbar's archive button and the drawer it opens */
+        QPushButton#archiveButton[open="true"] {{
+            background: {colors['btn_bg']};
         }}
         #archiveDrawer {{
             background-color: {colors['bg_tab_pane']};
@@ -490,11 +495,11 @@ def app_stylesheet(colors, is_dark):
             border-radius: 6px;
         }}
         #archiveList::item:hover {{
-            background-color: {colors['btn_bg']};
+            background-color: {colors['list_hover']};
         }}
         #archiveList::item:selected {{
-            background-color: {colors['accent']};
-            color: white;
+            background-color: {colors['list_selected']};
+            color: {colors['list_selected_text']};
         }}
         #archivePreview {{
             background-color: {colors['html_bg']};

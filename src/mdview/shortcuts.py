@@ -6,15 +6,14 @@ the panel can never advertise a key that does nothing or miss one that works.
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QKeySequence, QShortcut
-from PyQt6.QtWidgets import (QDialog, QGridLayout, QHBoxLayout, QLabel,
-                             QPushButton, QVBoxLayout, QWidget)
+from PyQt6.QtWidgets import QGridLayout, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
+from .dialogs import PRIMARY, CardDialog
 from .fonts import mono_stack
-from .icons import svg_icon, svg_pixmap
-from .styles import primary_button_style
 
 ARCHIVE_SHORTCUT = "Ctrl+Shift+A"
 COPY_FOLDER_SHORTCUT = "Ctrl+Shift+C"
+OPEN_FOLDER_SHORTCUT = "Ctrl+Shift+O"
 DRAWER_SHORTCUT = "Ctrl+Shift+B"
 EXPLORER_SHORTCUT = "Ctrl+B"
 EXPLORER_FOCUS_SHORTCUT = "Ctrl+Shift+E"
@@ -58,6 +57,7 @@ SHORTCUTS = [
     ("View", ("Ctrl++", "Ctrl+="), "Zoom in", "zoom_in"),
     ("View", ("Ctrl+-",), "Zoom out", "zoom_out"),
 
+    ("App", (OPEN_FOLDER_SHORTCUT,), "Open the docs folder in Files", "open_folder_in_files"),
     ("App", (COPY_FOLDER_SHORTCUT,), "Copy the docs folder path", "copy_folder_path"),
     ("App", (SHORTCUTS_SHORTCUT,), "Keyboard shortcuts", "show_shortcuts"),
     ("App", ("Ctrl+Q",), "Quit", "close"),
@@ -115,29 +115,14 @@ def _keycaps(sequence, colors):
     return row
 
 
-class ShortcutsDialog(QDialog):
+class ShortcutsDialog(CardDialog):
     """Every shortcut, grouped, with its keys drawn as keycaps."""
 
     def __init__(self, parent, colors, is_dark):
-        super().__init__(parent)
+        super().__init__(parent, colors, is_dark, width=560)
         self.setWindowTitle("Keyboard shortcuts")
-        self.setModal(True)
         muted = colors['text_muted']
-
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(24, 22, 24, 18)
-        layout.setSpacing(18)
-
-        header = QHBoxLayout()
-        header.setSpacing(12)
-        icon = QLabel()
-        icon.setPixmap(svg_pixmap("keyboard", colors['accent'], 26, self.devicePixelRatioF()))
-        header.addWidget(icon)
-        title = QLabel("Keyboard shortcuts")
-        title.setStyleSheet(f"color: {colors['heading']}; font-size: 16px; font-weight: bold;")
-        header.addWidget(title)
-        header.addStretch()
-        layout.addLayout(header)
+        self.add_header("keyboard", colors['accent_hover'], "Keyboard shortcuts")
 
         columns = QHBoxLayout()
         columns.setSpacing(36)
@@ -148,25 +133,14 @@ class ShortcutsDialog(QDialog):
                 column.addWidget(self._group(group, colors, muted))
             column.addStretch()
             columns.addLayout(column)
-        layout.addLayout(columns)
+        self.layout_.addLayout(columns)
 
-        footer = QHBoxLayout()
-        hint = QLabel(f"Press {SHORTCUTS_SHORTCUT} any time to open this list")
-        hint.setStyleSheet(f"color: {muted}; font-size: 11px;")
-        footer.addWidget(hint)
-        footer.addStretch()
-        close = QPushButton(" Close")
-        close.setIcon(svg_icon("check", "#ffffff"))
-        close.setCursor(Qt.CursorShape.PointingHandCursor)
-        close.setStyleSheet(primary_button_style(colors, is_dark))
-        close.setDefault(True)
-        close.clicked.connect(self.accept)
-        footer.addWidget(close)
-        layout.addLayout(footer)
+        close = self.button("Close", PRIMARY, self.accept)
+        self.add_footer([close], hint=f"{SHORTCUTS_SHORTCUT} opens this list any time",
+                        default=close)
 
         # The window's own Ctrl+/ can't reach a modal dialog, so it closes here
         QShortcut(QKeySequence(SHORTCUTS_SHORTCUT), self, self.accept)
-        self.setStyleSheet(f"QDialog {{ background-color: {colors['bg_tab_pane']}; }}")
 
     @staticmethod
     def _group(name, colors, muted):

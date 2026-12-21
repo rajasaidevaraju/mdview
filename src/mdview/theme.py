@@ -50,6 +50,10 @@ def theme_colors(is_dark):
             'popup_shortcut': '#8b8b8b',
             'selection_bg': '#04395e',
             'tab_selected_bg': '#04395e', 'tab_selected_text': '#ffffff',
+            # Rows in the explorer and archive list: neutral washes, so the
+            # sidebar is as quiet as the toolbar; the accent marks the icon
+            'list_hover': '#252526', 'list_selected': '#2f3136',
+            'list_selected_text': '#ffffff',
         }
     else:
         # VS Code "Light Modern": #f8f8f8 chrome around a white editor,
@@ -81,4 +85,6 @@ def theme_colors(is_dark):
             # The current tab: a pale wash of the accent, as dark mode's tab
             # is a deep one (VS Code's light list selection is plain grey)
             'tab_selected_bg': '#dcebf8', 'tab_selected_text': '#004a8f',
+            'list_hover': '#ededed', 'list_selected': '#e3e4e8',
+            'list_selected_text': '#1f1f1f',
         }

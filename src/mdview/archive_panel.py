@@ -1,7 +1,6 @@
-"""The archive's own corner of the window: a status strip and a drawer.
+"""The archive's own corner of the window: a toolbar button and a drawer.
 
-Archiving is a toolbar action, so browsing the archive deliberately is not a
-button: a strip along the bottom edge reports how many documents are put away
+The button, on the right of the toolbar, says how many documents are put away
 and opens a drawer that lists them next to their rendered contents.
 """
 
@@ -40,58 +39,36 @@ def format_archived_at(value):
     return f"Archived {moment.strftime('%d %b %Y at %H:%M')}"
 
 
-class ArchiveStrip(QFrame):
-    """The bottom edge: a count of what is archived, clickable to open it."""
+class ArchiveButton(QPushButton):
+    """The toolbar's way into the archive: an icon and how many are in it.
 
-    clicked = pyqtSignal()
+    Lit while the drawer is open, as a toggle."""
 
     def __init__(self):
         super().__init__()
-        self.setObjectName("archiveStrip")
+        self.setObjectName("archiveButton")
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(12, 5, 12, 5)
-        layout.setSpacing(8)
-
-        self.icon = QLabel()
-        layout.addWidget(self.icon)
-        self.label = QLabel()
-        layout.addWidget(self.label)
-        layout.addStretch()
-        self.hint = QLabel()
-        self.hint.setObjectName("archiveStripHint")
-        layout.addWidget(self.hint)
-
+        self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        self.setProperty("toolbarCommand", True)
         self._count = 0
         self._open = False
 
     def apply_colors(self, colors, is_dark):
-        self.colors = colors
-        self.icon.setPixmap(svg_pixmap("archive", colors['text_main'], 14,
-                                       self.devicePixelRatioF()))
-        self.refresh()
+        self.setIcon(svg_icon("inbox", colors['text_muted']))
 
     def set_state(self, count, is_open):
         self._count = count
-        self._open = is_open
-        self.refresh()
-
-    def refresh(self):
-        if self._count:
-            self.label.setText(f"{self._count} archived document"
-                               f"{'s' if self._count != 1 else ''}")
-        else:
-            self.label.setText("Nothing archived")
-        self.hint.setText(("Hide archive" if self._open else "Show archive")
-                          + f"  ·  {DRAWER_SHORTCUT}")
-        self.setToolTip(f"{'Hide' if self._open else 'Show'} the archived "
-                        f"documents ({DRAWER_SHORTCUT})")
-
-    def mouseReleaseEvent(self, event):
-        if event.button() == Qt.MouseButton.LeftButton:
-            self.clicked.emit()
-        super().mouseReleaseEvent(event)
+        if is_open != self._open:
+            self._open = is_open
+            self.setProperty("open", is_open)
+            self.style().unpolish(self)
+            self.style().polish(self)
+        # The count only when there is one: an empty archive is just the icon
+        self.setText(f" {count}" if count else "")
+        archived = (f"{count} archived document{'s' if count != 1 else ''}"
+                    if count else "Nothing archived")
+        self.setToolTip(f"{archived} — {'hide' if is_open else 'show'} the "
+                        f"archive ({DRAWER_SHORTCUT})")
 
 
 class ArchiveDrawer(QWidget):

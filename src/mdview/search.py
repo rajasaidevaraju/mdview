@@ -1,7 +1,7 @@
 """The find-in-document bar and its search logic."""
 
 from PyQt6.QtCore import QEvent, Qt
-from PyQt6.QtGui import QColor, QTextCharFormat, QTextCursor, QTextDocument
+from PyQt6.QtGui import QColor, QIcon, QTextCharFormat, QTextCursor, QTextDocument
 from PyQt6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QLineEdit,
                              QSizePolicy, QTextEdit, QToolButton, QWidget)
 
@@ -114,8 +114,14 @@ class SearchBar(QWidget):
         self._colors = colors
         self._is_dark = is_dark
         icon_color = colors['text_main']
-        self.prev_btn.setIcon(svg_icon("chevron-up", icon_color, 16))
-        self.next_btn.setIcon(svg_icon("chevron-down", icon_color, 16))
+        # Dimmed when there is no match to go to: Qt's own disabled look of
+        # an icon barely differs from the normal one
+        for button, name in ((self.prev_btn, "chevron-up"), (self.next_btn, "chevron-down")):
+            icon = QIcon()
+            for mode, color in ((QIcon.Mode.Normal, icon_color),
+                                (QIcon.Mode.Disabled, colors['text_disabled'])):
+                icon.addPixmap(svg_pixmap(name, color, 16, self.devicePixelRatioF()), mode)
+            button.setIcon(icon)
         self.close_btn.setIcon(svg_icon("cancel", icon_color, 16))
         self.search_icon.setPixmap(
             svg_pixmap("search", colors['text_muted'], 16, self.devicePixelRatioF()))
@@ -308,8 +314,11 @@ class SearchBar(QWidget):
             shown = f"{MAX_MATCHES}+" if total > MAX_MATCHES else str(total)
             label, state = f"{self._current + 1} of {shown}", "found"
         self.count_label.setText(label)
-        self.prev_btn.setEnabled(total > 0)
-        self.next_btn.setEnabled(total > 0)
+        for button in (self.prev_btn, self.next_btn):
+            button.setEnabled(total > 0)
+            # The hand would promise a click that does nothing
+            button.setCursor(Qt.CursorShape.PointingHandCursor if total > 0
+                             else Qt.CursorShape.ArrowCursor)
         self._set_state(self.field, "state", state)
         self._set_state(self.count_label, "state", state)
 

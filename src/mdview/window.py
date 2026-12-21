@@ -5,8 +5,8 @@ from urllib.parse import quote
 
 from PyQt6 import sip
 from PyQt6.QtCore import (QEasingCurve, QEvent, QFile, QObject, QPropertyAnimation, Qt,
-                          QSettings, QTimer)
-from PyQt6.QtGui import QIcon
+                          QSettings, QTimer, QUrl)
+from PyQt6.QtGui import QDesktopServices, QIcon
 from PyQt6.QtGui import QKeySequence, QShortcut
 from PyQt6.QtWidgets import (QApplication, QFileDialog, QGraphicsOpacityEffect,
                              QLabel,
@@ -16,7 +16,7 @@ from PyQt6.QtWidgets import (QApplication, QFileDialog, QGraphicsOpacityEffect,
                              QVBoxLayout, QWidget)
 
 from .archive import ARCHIVE_DIRNAME, ArchiveError, ArchiveStore
-from .archive_panel import ArchiveDrawer, ArchiveStrip
+from .archive_panel import ArchiveButton, ArchiveDrawer
 from .browser import zoom_key
 from .context_menu import ContextMenu, restyle_text_field_menus
 from .dialogs import (CANCEL, DISCARD, ERROR, INFO, SAVE, ask_archive, ask_save_conflict,
@@ -31,6 +31,7 @@ from .scroll_sync import (editor_anchor, scroll_editor_to_line,
                           scroll_view_to_line, view_top_line)
 from .search import SearchBar
 from .shortcuts import (ARCHIVE_SHORTCUT, COPY_FOLDER_SHORTCUT, DRAWER_SHORTCUT,
+                        OPEN_FOLDER_SHORTCUT,
                         EXPLORER_SHORTCUT, RENAME_SHORTCUT, SHORTCUTS_SHORTCUT,
                         register_shortcuts, show_shortcuts)
 from .styles import (app_stylesheet,
@@ -40,6 +41,7 @@ from .textfiles import (DocumentChangedError, NotUtf8Error, convert_to_utf8, dis
                         read_text, read_versioned_text, write_atomic)
 from .theme import effective_dark_mode, theme_colors
 from .theme_picker import ThemePicker
+from .titlebar import FramelessWindow, WindowControls
 from .toast import show_toast
 from .watcher import DocsWatcher
 from .welcome import LoadingPage, WelcomePage
@@ -136,6 +138,8 @@ class MarkdownViewer(QMainWindow):
         self.toolbar.setObjectName("mainToolbar")
         self.toolbar.setMovable(False)
         self.addToolBar(Qt.ToolBarArea.TopToolBarArea, self.toolbar)
+        # The toolbar is the title bar too: one row, as in VS Code
+        self.frameless = FramelessWindow(self, self.toolbar)
 
         # Icon only, as the panel it shows or hides is plain to see
         self.explorer_btn = QPushButton()
@@ -171,19 +175,20 @@ class MarkdownViewer(QMainWindow):
 
         self.archive_separator = self.toolbar.addSeparator()
 
-        self.refresh_btn = QPushButton(" Refresh")
+        self.refresh_btn = QPushButton()
+        self.refresh_btn.setToolTip("Reload the documents from disk")
         self.refresh_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         # An explicit refresh re-reads everything, images in media/ included
         self.refresh_btn.clicked.connect(lambda: self.load_docs(rerender=True))
         self.toolbar.addWidget(self.refresh_btn)
 
-        self.terminal_btn = QPushButton(" Terminal")
+        self.terminal_btn = QPushButton()
         self.terminal_btn.setToolTip(f"Open a terminal in {self.project_path}")
         self.terminal_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.terminal_btn.clicked.connect(self.open_project_terminal)
         self.toolbar.addWidget(self.terminal_btn)
 
-        self.folder_btn = QPushButton(" Folder")
+        self.folder_btn = QPushButton()
         self.folder_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.folder_btn.clicked.connect(self.choose_folder)
         self.folder_btn.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
@@ -259,19 +264,21 @@ class MarkdownViewer(QMainWindow):
             str(self.settings.value("explorer_visible", True)).lower() != "false")
         self.layout.addWidget(self.sidebar_split, 1)
 
-        self.archive_strip = ArchiveStrip()
-        self.archive_strip.clicked.connect(self.toggle_archive)
-        self.layout.addWidget(self.archive_strip)
-
         self.watcher = DocsWatcher(self)
         self.watcher.changed.connect(self.handle_fs_change)
 
         self.document_shortcuts = register_shortcuts(self)
         
-        # Theme Selector pinned to the right edge of the toolbar
-        spacer2 = QWidget()
-        spacer2.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-        self.toolbar.addWidget(spacer2)
+        # Empty space between the commands and the theme picker: a press on
+        # it drags the window
+        spacer = QWidget()
+        spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        self.toolbar.addWidget(spacer)
+
+        # The archive drawer's toggle, with the count of what is in it
+        self.archive_toggle = ArchiveButton()
+        self.archive_toggle.clicked.connect(self.toggle_archive)
+        self.archive_toggle_action = self.toolbar.addWidget(self.archive_toggle)
 
         # Icon only: it sits with the theme picker, away from the document actions
         self.shortcuts_btn = QPushButton()
@@ -284,8 +291,10 @@ class MarkdownViewer(QMainWindow):
         self.toolbar.addWidget(gap)
         
         self.theme_combo = ThemePicker(self.theme_mode)
-        self.theme_combo.currentTextChanged.connect(self.change_theme)
+        self.theme_combo.mode_changed.connect(self.change_theme)
         self.toolbar.addWidget(self.theme_combo)
+        self.window_controls = WindowControls(self)
+        self.toolbar.addWidget(self.window_controls)
 
         if self.single_file:
             self.enter_single_file_mode()
@@ -325,7 +334,7 @@ class MarkdownViewer(QMainWindow):
     def enter_single_file_mode(self):
         """One document on its own: hide everything that is about a folder."""
         self.explorer.hide()
-        self.archive_strip.hide()
+        self.archive_toggle_action.setVisible(False)
         for action in (self.explorer_action, self.new_action, self.archive_action,
                        self.archive_separator, self.folder_action):
             action.setVisible(False)
@@ -350,8 +359,8 @@ class MarkdownViewer(QMainWindow):
         for shortcut in self.document_shortcuts:
             shortcut.setEnabled(has_folder)
         self.folder_btn.setToolTip(
-            f"Docs folder: {self.docs_path}\nClick to open another folder, "
-            f"right-click to copy its path ({COPY_FOLDER_SHORTCUT})"
+            f"Docs folder: {self.docs_path}\nClick to switch folder; right-click "
+            f"to open it in Files ({OPEN_FOLDER_SHORTCUT}) or copy its path"
             if has_folder else "Choose the folder with your markdown documents")
         self.terminal_btn.setToolTip(f"Open a terminal in {self.project_path}"
                                      if has_folder else "")
@@ -359,14 +368,25 @@ class MarkdownViewer(QMainWindow):
     def show_folder_menu(self, position):
         menu = ContextMenu(self)
         muted = self.is_dark and '#9aa5b1' or '#5d6d7e'
+        reveal = menu.addAction(f"Open in Files\t{OPEN_FOLDER_SHORTCUT}")
+        reveal.setIcon(svg_icon("external-link", muted, 15))
+        reveal.setEnabled(bool(self.docs_path))
+        reveal.triggered.connect(self.open_folder_in_files)
         copy = menu.addAction(f"Copy folder path\t{COPY_FOLDER_SHORTCUT}")
         copy.setIcon(svg_icon("copy", muted, 15))
         copy.setEnabled(bool(self.docs_path))
         copy.triggered.connect(self.copy_folder_path)
-        other = menu.addAction("Open another folder…")
-        other.setIcon(svg_icon("folder", muted, 15))
+        menu.addSeparator()
+        # Another folder becomes the source of the explorer
+        other = menu.addAction("Switch folder…")
+        other.setIcon(svg_icon("repeat", muted, 15))
         other.triggered.connect(self.choose_folder)
         menu.exec(self.folder_btn.mapToGlobal(position))
+
+    def open_folder_in_files(self):
+        """Show the docs folder (a lone file's folder) in the file manager."""
+        if self.docs_path and os.path.isdir(self.docs_path):
+            QDesktopServices.openUrl(QUrl.fromLocalFile(self.docs_path))
 
     def copy_folder_path(self):
         if not self.docs_path:
@@ -461,6 +481,7 @@ class MarkdownViewer(QMainWindow):
 
     def style_theme_combo(self):
         self.theme_combo.apply_colors(self.colors, self.is_dark)
+        self.window_controls.apply_colors(self.colors)
 
     def apply_theme_colors(self):
         self.colors = theme_colors(self.is_dark)
@@ -1262,12 +1283,12 @@ class MarkdownViewer(QMainWindow):
     # --- Archive ---
 
     def apply_archive_colors(self):
-        self.archive_strip.apply_colors(self.colors, self.is_dark)
+        self.archive_toggle.apply_colors(self.colors, self.is_dark)
         self.archive_drawer.apply_colors(self.colors, self.is_dark)
 
     def update_archive_ui(self):
-        """Keep the strip's count and the toolbar action in step."""
-        self.archive_strip.set_state(len(self.archive_store),
+        """Keep the archive button's count and the Archive action in step."""
+        self.archive_toggle.set_state(len(self.archive_store),
                                      self.archive_drawer.isVisible())
         tab = self.current_tab()
         can_archive = tab is not None and tab.file_path is not None

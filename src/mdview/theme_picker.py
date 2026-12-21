@@ -1,57 +1,40 @@
-"""The toolbar's theme dropdown: System, Light or Dark."""
+"""The toolbar's theme dropdown: System, Light or Dark, as icons only."""
 
-from PyQt6.QtCore import QEvent, QRect, QSize, Qt
+from PyQt6.QtCore import QEvent, QSize, Qt, pyqtSignal
 from PyQt6.QtWidgets import (QApplication, QComboBox, QHBoxLayout, QLabel,
-                             QListView, QSizePolicy, QStyledItemDelegate)
+                             QListView, QSizePolicy)
 
 from .icons import svg_icon, svg_pixmap
 
 # The choices, in order, with their icons
 THEME_ICONS = {"System": "monitor", "Light": "sun", "Dark": "moon"}
 
-ICON_SIZE = 15
-CHECK_SIZE = 14
-
-
-class _CheckDelegate(QStyledItemDelegate):
-    """Draws a check beside the theme in use.
-
-    The highlight bar alone can't say which theme that is: in a dropdown it
-    follows the pointer, so it marks whatever is under the mouse.
-    """
-
-    def __init__(self, picker):
-        super().__init__(picker)
-        self.picker = picker
-
-    def paint(self, painter, option, index):
-        super().paint(painter, option, index)
-        if index.row() != self.picker.currentIndex() or self.picker.check is None:
-            return
-        rect = option.rect
-        target = QRect(rect.right() - CHECK_SIZE - 10,
-                       rect.top() + (rect.height() - CHECK_SIZE) // 2,
-                       CHECK_SIZE, CHECK_SIZE)
-        painter.drawPixmap(target, self.picker.check)
+ICON_SIZE = 16
 
 
 class ThemePicker(QComboBox):
+    """Icons only, to keep the toolbar short; each says its name as a
+    tooltip, and the theme in use wears the accent."""
+
+    # The mode picked: "System", "Light" or "Dark"
+    mode_changed = pyqtSignal(str)
+
     def __init__(self, mode):
         super().__init__()
-        self.check = None
+        self.setObjectName("themePicker")
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setToolTip("Theme")
-        # Sized to its longest entry, not stretched across the toolbar
         self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-        self.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
         # A plain list view: the default one draws menu-style items that
         # ignore the style sheet's padding and rounding
         self.setView(QListView())
         self.view().setCursor(Qt.CursorShape.PointingHandCursor)
-        self.view().setItemDelegate(_CheckDelegate(self))
-        self.addItems(THEME_ICONS)
+        for name in THEME_ICONS:
+            self.addItem("", name)
+            self.setItemData(self.count() - 1, name, Qt.ItemDataRole.ToolTipRole)
         self.setIconSize(QSize(ICON_SIZE, ICON_SIZE))
-        self.setCurrentText(mode)
+        self.setCurrentIndex(max(0, self.findData(mode)))
+        self._update_tooltip()
+        self.currentIndexChanged.connect(self._on_index_changed)
 
         # The popup is a window of its own; without this it draws a square
         # frame around the rounded list
@@ -62,22 +45,37 @@ class ThemePicker(QComboBox):
 
         # The arrow is an overlay, so it can take the theme's colour
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(0, 0, 9, 0)
+        layout.setContentsMargins(0, 0, 7, 0)
         layout.addStretch()
         self.arrow = QLabel()
         self.arrow.setStyleSheet("background: transparent;")
         self.arrow.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         layout.addWidget(self.arrow)
 
+    def mode(self):
+        return self.currentData()
+
+    def _on_index_changed(self, _index):
+        self._update_tooltip()
+        self.mode_changed.emit(self.mode())
+
+    def _update_tooltip(self):
+        self.setToolTip(f"Theme: {self.mode()}")
+
+    def sizeHint(self):
+        # Icon, then room for the arrow overlay; QComboBox would size it for
+        # text it never shows
+        return QSize(ICON_SIZE + 38, 32)
+
+    minimumSizeHint = sizeHint
+
     def apply_colors(self, colors, is_dark):
         """Icons in the palette's colours, the theme in use in the accent."""
-        muted = is_dark and '#9aa5b1' or '#5d6d7e'
+        muted = colors['text_muted']
         for i in range(self.count()):
-            color = colors['accent'] if i == self.currentIndex() else muted
-            self.setItemIcon(i, svg_icon(THEME_ICONS[self.itemText(i)], color, ICON_SIZE))
-        ratio = self.devicePixelRatioF()
-        self.arrow.setPixmap(svg_pixmap("chevron-down", muted, 14, ratio))
-        self.check = svg_pixmap("check", colors['accent'], CHECK_SIZE, ratio)
+            color = colors['accent_hover'] if i == self.currentIndex() else muted
+            self.setItemIcon(i, svg_icon(THEME_ICONS[self.itemData(i)], color, ICON_SIZE))
+        self.arrow.setPixmap(svg_pixmap("chevron-down", muted, 12, self.devicePixelRatioF()))
 
     def showPopup(self):
         # Item views remember the row last hovered even after the popup
@@ -86,3 +84,5 @@ class ThemePicker(QComboBox):
         QApplication.sendEvent(viewport, QEvent(QEvent.Type.Leave))
         super().showPopup()
         self.view().setCurrentIndex(self.model().index(self.currentIndex(), 0))
+        # As wide as the button, not wider: the rows hold only an icon
+        self.view().window().setFixedWidth(self.width())

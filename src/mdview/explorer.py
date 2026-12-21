@@ -10,12 +10,12 @@ import os
 
 from PyQt6.QtCore import (QEvent, QMimeData, QPoint, QRect, QRectF, QSize, Qt, QTimer,
                           pyqtSignal)
-from PyQt6.QtGui import QColor, QDrag, QFontMetrics, QPainter, QPen, QPixmap
+from PyQt6.QtGui import QColor, QDrag, QFont, QFontMetrics, QIcon, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import (QAbstractItemView, QFrame, QHBoxLayout, QLabel,
-                             QToolButton, QToolTip, QTreeWidget, QTreeWidgetItem,
-                             QVBoxLayout)
+                             QStyle, QStyledItemDelegate, QToolButton, QToolTip,
+                             QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
-from .icons import svg_icon
+from .icons import svg_icon, svg_pixmap
 
 # What an item is, what it stands for, and the folder it sits in
 KIND = Qt.ItemDataRole.UserRole
@@ -25,7 +25,12 @@ PARENT = Qt.ItemDataRole.UserRole + 2
 FOLDER = "folder"
 DOCUMENT = "document"
 
-ICON_SIZE = 16
+ICON_SIZE = 15
+# Each row: its height, and the room left and right of its icon
+ROW_HEIGHT = 28
+ROW_PAD = 8
+ICON_GAP = 8
+ROW_RADIUS = 6
 # How long a drag rests on a closed folder before it opens
 AUTO_EXPAND_MS = 550
 # What a drag inside the explorer carries: nothing but a marker, as the row
@@ -41,6 +46,62 @@ def parent_folder(relpath):
 def is_within(relpath, folder):
     """Whether `relpath` is `folder` itself or somewhere inside it."""
     return relpath == folder or relpath.startswith(folder + "/")
+
+
+class RowDelegate(QStyledItemDelegate):
+    """Draws each row as one rounded pill, icon and name.
+
+    Qt's own drawing paints the selection into the indent beside a row too,
+    a lighter block that bulges out of the pill; here the pill starts at the
+    row's own indent and nothing is painted beside it.
+    """
+
+    def __init__(self, tree):
+        super().__init__(tree)
+        self.tree = tree
+
+    def sizeHint(self, option, index):
+        hint = super().sizeHint(option, index)
+        return QSize(hint.width(), ROW_HEIGHT)
+
+    def paint(self, painter, option, index):
+        colors = self.tree.colors or {}
+        selected = bool(option.state & QStyle.StateFlag.State_Selected)
+        hovered = bool(option.state & QStyle.StateFlag.State_MouseOver)
+        rect = option.rect.adjusted(0, 1, 0, -1)
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        fill = None
+        if selected:
+            fill = colors.get('list_selected')
+        elif hovered:
+            fill = colors.get('list_hover')
+        if fill:
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(fill))
+            painter.drawRoundedRect(QRectF(rect), ROW_RADIUS, ROW_RADIUS)
+        icon = index.data(Qt.ItemDataRole.DecorationRole)
+        x = rect.left() + ROW_PAD
+        if isinstance(icon, QIcon):
+            icon.paint(painter, QRect(x, rect.top() + (rect.height() - ICON_SIZE) // 2,
+                                      ICON_SIZE, ICON_SIZE),
+                       Qt.AlignmentFlag.AlignCenter,
+                       QIcon.Mode.Selected if selected else QIcon.Mode.Normal)
+        x += ICON_SIZE + ICON_GAP
+        # The tree's size from the style sheet; the row adds only italics,
+        # for a document never saved
+        font = QFont(option.font)
+        own = index.data(Qt.ItemDataRole.FontRole)
+        font.setItalic(bool(own and own.italic()))
+        painter.setFont(font)
+        painter.setPen(QColor(colors.get('list_selected_text' if selected else 'text_main',
+                                         '#cccccc')))
+        text_rect = QRect(x, rect.top(), rect.right() - ROW_PAD - x, rect.height())
+        text = QFontMetrics(font).elidedText(index.data() or "",
+                                             Qt.TextElideMode.ElideRight, text_rect.width())
+        painter.drawText(text_rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                         text)
+        painter.restore()
 
 
 class ExplorerTree(QTreeWidget):
@@ -63,8 +124,10 @@ class ExplorerTree(QTreeWidget):
         self.setHeaderHidden(True)
         # Folders draw their own chevron, as the item's icon
         self.setRootIsDecorated(False)
-        self.setIndentation(14)
+        self.setIndentation(16)
         self.setIconSize(QSize(ICON_SIZE, ICON_SIZE))
+        self.setItemDelegate(RowDelegate(self))
+        self.setMouseTracking(True)
         self.setUniformRowHeights(True)
         self.setExpandsOnDoubleClick(False)
         self.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
@@ -312,6 +375,10 @@ class ExplorerTree(QTreeWidget):
         painter.drawLine(QPoint(left + 10, y), QPoint(self.viewport().width() - 4, y))
         painter.end()
 
+    def drawBranches(self, painter, rect, index):
+        # The indent stays empty: the row's pill is all a row draws
+        pass
+
     # --- Tooltips ---
 
     def viewportEvent(self, event):
@@ -357,12 +424,20 @@ class DocExplorer(QFrame):
 
         header = QFrame()
         header.setObjectName("explorerHeader")
+        # Fixed, so hiding the buttons doesn't change its height
+        header.setFixedHeight(38)
         header_layout = QHBoxLayout(header)
-        header_layout.setContentsMargins(14, 6, 6, 6)
+        header_layout.setContentsMargins(16, 0, 8, 0)
         header_layout.setSpacing(2)
-        self.title = QLabel("EXPLORER")
+        self.title = QLabel("Explorer")
         self.title.setObjectName("explorerTitle")
         header_layout.addWidget(self.title, 1)
+        # Shown while the pointer is over the explorer, as in a code editor:
+        # the rest of the time the header is just the folder's name
+        self.actions = QWidget()
+        actions_layout = QHBoxLayout(self.actions)
+        actions_layout.setContentsMargins(0, 0, 0, 0)
+        actions_layout.setSpacing(2)
         self.new_doc_btn = self._header_button(
             "New document (Ctrl+N)",
             lambda: self.new_document_requested.emit(self.current_folder()))
@@ -370,7 +445,9 @@ class DocExplorer(QFrame):
             "New folder", lambda: self.new_folder_requested.emit(self.current_folder()))
         self.collapse_btn = self._header_button("Collapse all folders", self.collapse_all)
         for button in (self.new_doc_btn, self.new_folder_btn, self.collapse_btn):
-            header_layout.addWidget(button)
+            actions_layout.addWidget(button)
+        self.actions.hide()
+        header_layout.addWidget(self.actions)
         layout.addWidget(header)
 
         self.tree = ExplorerTree()
@@ -387,10 +464,18 @@ class DocExplorer(QFrame):
         button.setAutoRaise(True)
         button.setCursor(Qt.CursorShape.PointingHandCursor)
         button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        button.setFixedSize(QSize(24, 24))
+        button.setFixedSize(QSize(26, 26))
         button.setIconSize(QSize(15, 15))
         button.clicked.connect(slot)
         return button
+
+    def enterEvent(self, event):
+        self.actions.show()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self.actions.hide()
+        super().leaveEvent(event)
 
     def apply_colors(self, colors, is_dark):
         self.colors = colors
@@ -398,7 +483,7 @@ class DocExplorer(QFrame):
         muted = colors['text_muted']
         self.new_doc_btn.setIcon(svg_icon("file-plus", muted, 15))
         self.new_folder_btn.setIcon(svg_icon("folder-plus", muted, 15))
-        self.collapse_btn.setIcon(svg_icon("minus-square", muted, 15))
+        self.collapse_btn.setIcon(svg_icon("chevrons-down-up", muted, 15))
         self.tree.colors = colors
         for item in self._folder_items.values():
             self._folder_icon(item)
@@ -406,7 +491,7 @@ class DocExplorer(QFrame):
             self._doc_icon(item)
 
     def set_folder_name(self, name):
-        self.title.setText(name.upper() if name else "EXPLORER")
+        self.title.setText(name or "Explorer")
         self.title.setToolTip(name or "")
 
     # --- Contents ---
@@ -470,19 +555,28 @@ class DocExplorer(QFrame):
         item.setFont(0, font)
         self._doc_icon(item)
 
+    def _icon(self, name, color, selected_color):
+        """An icon in `color`, and `selected_color` on the selected row."""
+        ratio = self.devicePixelRatioF()
+        icon = QIcon()
+        icon.addPixmap(svg_pixmap(name, color, ICON_SIZE, ratio), QIcon.Mode.Normal)
+        icon.addPixmap(svg_pixmap(name, selected_color, ICON_SIZE, ratio), QIcon.Mode.Selected)
+        return icon
+
     def _folder_icon(self, item):
         if self.colors is None:
             return
         name = "chevron-down" if item.isExpanded() else "chevron-right"
-        item.setIcon(0, svg_icon(name, self.colors['text_muted'], ICON_SIZE))
+        item.setIcon(0, self._icon(name, self.colors['text_muted'],
+                                   self.colors['list_selected_text']))
 
     def _doc_icon(self, item):
         if self.colors is None:
             return
         tab = item.data(0, PAYLOAD)
         unsaved = tab.file_path is None
-        item.setIcon(0, svg_icon("edit" if unsaved else "file-text",
-                                 self.colors['text_muted'], ICON_SIZE))
+        item.setIcon(0, self._icon("edit" if unsaved else "file",
+                                   self.colors['text_disabled'], self.colors['accent_hover']))
 
     # --- Selection ---
 
