@@ -41,10 +41,9 @@ class DocumentPerformanceTests(unittest.TestCase):
         self.assertEqual(sum(tab.browser is not None for tab in tabs), 2)
         self.assertTrue(all(tab.editor is None for tab in tabs))
         store = self.window.archive_store
-        self.assertTrue(store.archive("c.md"))
-        with patch.object(store, "names", wraps=store.names) as names:
-            self.assertEqual(self.window.list_docs()[0], ["a.md", "b.md"])
-            names.assert_called_once()
+        store.archive("c.md")
+        self.assertTrue((self.folder / "archive" / "c.md").exists())
+        self.assertEqual(self.window.list_docs()[0], ["a.md", "b.md"])
 
     def test_ctrl_plus_and_minus_zoom_both_views(self):
         from PyQt6.QtCore import Qt

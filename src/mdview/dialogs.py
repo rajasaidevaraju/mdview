@@ -189,9 +189,9 @@ class ConfirmArchiveDialog(QDialog):
         text = QLabel(
             f"<b>Archive “{title}”?</b><br><span style='opacity: 0.8;'>"
             f"It leaves the tab bar. Nothing is deleted — "
-            f"<code>{os.path.basename(file_path)}</code> stays in the docs "
-            f"folder, and you can read it or bring it back from the archive "
-            f"({drawer_shortcut}).</span>")
+            f"<code>{os.path.basename(file_path)}</code> moves to the docs "
+            f"folder's <code>archive/</code> subfolder, and you can read it or "
+            f"bring it back from the archive ({drawer_shortcut}).</span>")
         text.setTextFormat(Qt.TextFormat.RichText)
         text.setWordWrap(True)
         text.setStyleSheet(f"color: {colors['text_main']}; font-size: 14px;")
@@ -237,6 +237,78 @@ def ask_archive(parent, title, file_path, colors, is_dark,
     """Returns True if the document should be archived."""
     dialog = ConfirmArchiveDialog(parent, title, file_path, colors, is_dark,
                                   archive_shortcut, drawer_shortcut)
+    dialog.exec()
+    return dialog.confirmed
+
+
+class ConfirmDeleteDialog(QDialog):
+    """Confirms moving a document to the trash. Cancel is the default."""
+
+    def __init__(self, parent, title, file_path, colors, is_dark, dirty=False):
+        super().__init__(parent)
+        self.setWindowTitle("Delete document")
+        self.setModal(True)
+        self.setMinimumWidth(470)
+        self.confirmed = False
+        danger = is_dark and '#e06c75' or '#c0392b'
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(24, 22, 24, 18)
+        layout.setSpacing(18)
+
+        message_row = QHBoxLayout()
+        message_row.setSpacing(16)
+        icon = QLabel()
+        icon.setPixmap(svg_pixmap("discard", danger, 34, self.devicePixelRatioF()))
+        icon.setAlignment(Qt.AlignmentFlag.AlignTop)
+        message_row.addWidget(icon)
+
+        unsaved = (" Its unsaved changes are lost." if dirty else "")
+        text = QLabel(
+            f"<b>Delete “{html.escape(title)}”?</b><br><span style='opacity: 0.8;'>"
+            f"<code>{html.escape(os.path.basename(file_path))}</code> is moved "
+            f"to the trash; you can restore it from there.{unsaved}</span>")
+        text.setTextFormat(Qt.TextFormat.RichText)
+        text.setWordWrap(True)
+        text.setStyleSheet(f"color: {colors['text_main']}; font-size: 14px;")
+        message_row.addWidget(text, 1)
+        layout.addLayout(message_row)
+
+        buttons = QHBoxLayout()
+        buttons.setSpacing(8)
+        buttons.addStretch()
+
+        muted = is_dark and '#b0b0b0' or '#5d6d7e'
+        cancel = QPushButton(" Cancel")
+        cancel.setIcon(svg_icon("cancel", muted))
+        cancel.setCursor(Qt.CursorShape.PointingHandCursor)
+        cancel.setStyleSheet(ghost_button_style(
+            muted, colors['btn_bg'], colors['btn_hover']))
+        # Enter should never be the key that deletes
+        cancel.setDefault(True)
+        cancel.clicked.connect(self.reject)
+        buttons.addWidget(cancel)
+
+        confirm = QPushButton(" Move to Trash")
+        confirm.setIcon(svg_icon("discard", danger))
+        confirm.setCursor(Qt.CursorShape.PointingHandCursor)
+        confirm.setStyleSheet(ghost_button_style(
+            danger, colors['btn_bg'], colors['btn_hover']))
+        confirm.setAutoDefault(False)
+        confirm.clicked.connect(self.finish)
+        buttons.addWidget(confirm)
+        layout.addLayout(buttons)
+
+        self.setStyleSheet(f"QDialog {{ background-color: {colors['bg_tab_pane']}; }}")
+
+    def finish(self):
+        self.confirmed = True
+        self.accept()
+
+
+def ask_delete(parent, title, file_path, colors, is_dark, dirty=False):
+    """Returns True if the document should be moved to the trash."""
+    dialog = ConfirmDeleteDialog(parent, title, file_path, colors, is_dark, dirty)
     dialog.exec()
     return dialog.confirmed
 

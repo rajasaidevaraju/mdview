@@ -3,7 +3,7 @@
 import os
 
 from PyQt6 import sip
-from PyQt6.QtCore import (QEasingCurve, QEvent, QObject, QPropertyAnimation, Qt,
+from PyQt6.QtCore import (QEasingCurve, QEvent, QFile, QObject, QPropertyAnimation, Qt,
                           QSettings, QSize, QTimer)
 from PyQt6.QtGui import QIcon
 from PyQt6.QtWidgets import (QApplication, QFileDialog, QGraphicsOpacityEffect,
@@ -13,12 +13,12 @@ from PyQt6.QtWidgets import (QApplication, QFileDialog, QGraphicsOpacityEffect,
                              QToolBar,
                              QToolButton, QVBoxLayout, QWidget)
 
-from .archive import ArchiveStore
+from .archive import ArchiveError, ArchiveStore
 from .archive_panel import ArchiveDrawer, ArchiveStrip
 from .browser import zoom_key
 from .context_menu import ContextMenu, restyle_text_field_menus
 from .dialogs import (CANCEL, DISCARD, ERROR, INFO, SAVE, ask_archive, ask_save_conflict,
-                      ask_convert_to_utf8, ask_rename, ask_save_changes, ask_save_name,
+                      ask_convert_to_utf8, ask_delete, ask_rename, ask_save_changes, ask_save_name,
                       show_message)
 from .document_tab import DocumentTab
 from .icons import svg_icon
@@ -204,6 +204,7 @@ class MarkdownViewer(QMainWindow):
         self.body.addWidget(self.tabs)
         self.archive_drawer = ArchiveDrawer(self.archive_store, self.render_markdown, settings=self.settings)
         self.archive_drawer.unarchived.connect(self.on_unarchived)
+        self.archive_drawer.delete_requested.connect(self.delete_archived)
         self.archive_drawer.closed.connect(self.hide_archive)
         self.archive_drawer.hide()
         self.body.addWidget(self.archive_drawer)
@@ -575,7 +576,6 @@ class MarkdownViewer(QMainWindow):
             # somebody else's archiving rather than a new document
             self.archive_store.load()
             self.update_archive_ui()
-            archived = self.archive_store.names()
             if self.single_file:
                 # Only the one file counts, whatever else lands in its folder
                 current = ({self.single_file} if os.path.isfile(self.single_file)
@@ -584,7 +584,7 @@ class MarkdownViewer(QMainWindow):
                 try:
                     current = {os.path.join(self.docs_path, f)
                                for f in os.listdir(self.docs_path)
-                               if f.endswith(".md") and f not in archived}
+                               if f.endswith(".md")}
                 except OSError:
                     current = set()
             open_files = {tab.file_path for tab in self.document_tabs()
@@ -653,6 +653,9 @@ class MarkdownViewer(QMainWindow):
         file changed on disk, or every one of them with `rerender`. Only tabs
         whose file has gone are closed, so only their edits need settling.
         """
+        # First, so old-style entries have their files moved into archive/
+        # before the folder is listed
+        self.archive_store.prune()
         files, problem = self.list_docs()
         leaving = self.leaving_tabs(files)
         if not self.confirm_discarding_edits(leaving):
@@ -677,7 +680,6 @@ class MarkdownViewer(QMainWindow):
             if any(previous is t for t in leaving) or not isinstance(previous, DocumentTab):
                 previous = None
 
-            self.archive_store.prune()
             if self.archive_drawer.isVisible():
                 self.archive_drawer.rebuild()
             self.update_archive_ui()
@@ -744,9 +746,7 @@ class MarkdownViewer(QMainWindow):
             names = os.listdir(self.docs_path)
         except OSError as e:
             return [], f"Could not read the docs folder: {e}"
-        archived = self.archive_store.names()
-        files = sorted(f for f in names
-                       if f.endswith(".md") and f not in archived)
+        files = sorted(f for f in names if f.endswith(".md"))
         saved_order = self.settings.value("tab_order", [])
         if saved_order:
             def sort_key(f):
@@ -901,9 +901,10 @@ class MarkdownViewer(QMainWindow):
             elif "/" in title or "\\" in title or title in (".", ".."):
                 problem = "A name can't contain slashes."
             elif os.path.lexists(path):
-                archived = " (it is archived)" if self.archive_store.is_archived(name) else ""
-                problem = (f"“{name}” already exists in the docs folder{archived}. "
+                problem = (f"“{name}” already exists in the docs folder. "
                            "Pick another name.")
+            elif self.archive_store.is_archived(name):
+                problem = self.archived_name_problem(name)
             else:
                 return path
 
@@ -1142,8 +1143,8 @@ class MarkdownViewer(QMainWindow):
             self.archive_btn.setToolTip("Save this document before archiving it")
         else:
             self.archive_btn.setToolTip(
-                "Archive this document — it leaves the tab bar but stays in "
-                f"the docs folder. {ARCHIVE_SHORTCUT} archives without asking.")
+                "Archive this document — it moves to the archive/ folder and "
+                f"leaves the tab bar. {ARCHIVE_SHORTCUT} archives without asking.")
 
     def toggle_archive(self):
         if self.single_file:
@@ -1209,6 +1210,16 @@ class MarkdownViewer(QMainWindow):
             copy_path.setEnabled(False)
             copy_path.setToolTip("Save this document to give it a file path")
         menu.addSeparator()
+        delete = menu.addAction(
+            f"Delete “{tab.title}”…" if is_document else "Delete…")
+        delete.setIcon(svg_icon("discard", self.is_dark and '#e06c75' or '#c0392b', 15))
+        if is_document and tab.file_path is not None and not self.single_file:
+            delete.triggered.connect(lambda _, t=tab: self.delete_tab(t))
+        else:
+            delete.setEnabled(False)
+            if is_document and tab.file_path is None:
+                delete.setToolTip("Never saved: close it with its ✕ instead")
+        menu.addSeparator()
         browse = menu.addAction(
             ("Hide archived documents" if self.archive_drawer.isVisible()
              else "Show archived documents") + f"\t{DRAWER_SHORTCUT}")
@@ -1265,10 +1276,10 @@ class MarkdownViewer(QMainWindow):
             else:
                 new_path = os.path.join(self.docs_path, name)
                 if os.path.exists(new_path) and not self.same_file(new_path, tab.file_path):
-                    archived = (" (it is archived)"
-                                if self.archive_store.is_archived(name) else "")
-                    problem = (f"“{name}” already exists in the docs folder"
-                               f"{archived}. Pick another name.")
+                    problem = (f"“{name}” already exists in the docs folder. "
+                               "Pick another name.")
+                elif self.archive_store.is_archived(name):
+                    problem = self.archived_name_problem(name)
                 else:
                     break
 
@@ -1306,9 +1317,6 @@ class MarkdownViewer(QMainWindow):
         tab.title = title
         if old_path in self._encoding_prompted:
             self._encoding_prompted[new_path] = self._encoding_prompted.pop(old_path)
-        # A stale entry left by a file deleted outside the app would hide it
-        if self.archive_store.is_archived(name):
-            self.archive_store.unarchive(name)
         self.on_dirty_changed(tab)
         # Keep its place in the tab bar, and reopen on it if it was in front
         self.save_tab_order()
@@ -1316,6 +1324,12 @@ class MarkdownViewer(QMainWindow):
             self.save_last_tab(self.tabs.indexOf(tab))
         # Re-arm the watcher on the new path
         self.load_docs()
+
+    @staticmethod
+    def archived_name_problem(name):
+        # Taking it would leave the archived one nowhere to come back to
+        return (f"An archived document is called “{name}”. Pick another name, "
+                "or unarchive or delete that one first.")
 
     @staticmethod
     def same_file(a, b):
@@ -1348,22 +1362,66 @@ class MarkdownViewer(QMainWindow):
         self.archive_tab(tab)
 
     def archive_tab(self, tab):
-        """Hide a document from the tab bar, leaving the file where it is."""
+        """Move a document into the archive folder, out of the tab bar."""
         if tab.file_path is None:
             return
         # The tab is about to disappear, so settle its edits first
         if not self.confirm_discarding_edits([tab]):
             return
         name = os.path.basename(tab.file_path)
-        if not self.archive_store.archive(name):
-            self.message("Could not archive",
-                         f"Could not write the archive list to\n{self.archive_store.path}",
-                         ERROR)
+        try:
+            self.archive_store.archive(name)
+        except ArchiveError as e:
+            self.message("Could not archive", str(e), ERROR)
             return
         self.load_docs()
         if self.archive_drawer.isVisible():
             # Show what was just put away, so archiving is never a blind action
             self.archive_drawer.rebuild(select=name)
+
+    # --- Delete ---
+
+    def delete_tab(self, tab):
+        """Move an open document's file to the trash, after asking."""
+        if tab.file_path is None or self.single_file:
+            return
+        if not ask_delete(self, tab.title, tab.file_path, self.colors,
+                          self.is_dark, dirty=tab.is_dirty()):
+            return
+        # The edits go with the file: left dirty, the tab would offer to save
+        # them as it closes, and saving would bring the file back
+        if tab.is_dirty():
+            tab.revert()
+        self.trash_document(tab.file_path)
+
+    def delete_archived(self, name):
+        """Move an archived document's file to the trash, after asking."""
+        path = self.archive_store.file_path(name)
+        if not ask_delete(self, display_title(name), path, self.colors, self.is_dark):
+            return
+        drawer = self.archive_drawer
+        row = drawer.list.currentRow()
+        if not self.trash_document(path):
+            return
+        # Land on the neighbour, as unarchiving does
+        remaining = [e["file"] for e in self.archive_store.entries()]
+        drawer.rebuild(select=remaining[min(row, len(remaining) - 1)]
+                       if remaining else None)
+
+    def trash_document(self, path):
+        moved, _ = QFile.moveToTrash(path)
+        if not moved:
+            self.message("Could not delete",
+                         f"Could not move the file to the trash:\n{path}", ERROR)
+            return False
+        name = os.path.basename(path)
+        self.settings.remove(zoom_key(path))
+        self._encoding_prompted.pop(path, None)
+        if self.same_file(os.path.dirname(path), self.archive_store.folder):
+            self.archive_store.forget(name)
+        # Closes the tab, prunes the archive and refreshes the drawer
+        self.load_docs()
+        return True
 
     def on_unarchived(self, name):
         """A document came back out of the drawer; put its tab back."""

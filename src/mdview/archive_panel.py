@@ -15,6 +15,8 @@ from PyQt6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QListWidget,
                              QSplitter, QToolButton, QVBoxLayout, QWidget)
 
 from .browser import MarkdownBrowser
+from .context_menu import ContextMenu
+from .archive import ArchiveError
 from .dialogs import ERROR, show_message
 from .icons import svg_icon, svg_pixmap
 from .shortcuts import ARCHIVE_SHORTCUT, DRAWER_SHORTCUT
@@ -100,6 +102,8 @@ class ArchiveDrawer(QWidget):
     """
 
     unarchived = pyqtSignal(str)
+    # The window confirms and does the deleting: it also owns the open tabs
+    delete_requested = pyqtSignal(str)
     closed = pyqtSignal()
 
     def __init__(self, store, render_html, *, settings=None):
@@ -136,6 +140,11 @@ class ArchiveDrawer(QWidget):
         self.unarchive_btn.clicked.connect(self.unarchive_selected)
         header_layout.addWidget(self.unarchive_btn)
 
+        self.delete_btn = QPushButton(" Delete")
+        self.delete_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.delete_btn.clicked.connect(self.delete_selected)
+        header_layout.addWidget(self.delete_btn)
+
         self.close_btn = QToolButton()
         self.close_btn.setAutoRaise(True)
         self.close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -158,6 +167,10 @@ class ArchiveDrawer(QWidget):
         for key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             QShortcut(QKeySequence(key), self.list, self.unarchive_selected,
                       context=Qt.ShortcutContext.WidgetShortcut)
+        QShortcut(QKeySequence(Qt.Key.Key_Delete), self.list, self.delete_selected,
+                  context=Qt.ShortcutContext.WidgetShortcut)
+        self.list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.list.customContextMenuRequested.connect(self.show_list_menu)
         self.splitter.addWidget(self.list)
 
         # A MarkdownBrowser so archived documents keep click-to-copy too
@@ -186,7 +199,14 @@ class ArchiveDrawer(QWidget):
         self.unarchive_btn.setIcon(svg_icon("unarchive", color))
         self.unarchive_btn.setStyleSheet(ghost_button_style(
             color, colors['btn_bg'], colors['btn_hover'], colors['text_disabled']))
+        danger = self.danger_color()
+        self.delete_btn.setIcon(svg_icon("discard", danger))
+        self.delete_btn.setStyleSheet(ghost_button_style(
+            danger, colors['btn_bg'], colors['btn_hover'], colors['text_disabled']))
         self.show_selected()
+
+    def danger_color(self):
+        return self.is_dark and '#e06c75' or '#c0392b'
 
     # --- Contents ---
 
@@ -226,13 +246,17 @@ class ArchiveDrawer(QWidget):
         self.unarchive_btn.setToolTip(
             f"Bring “{display_title(name)}” back into the tab bar" if name
             else "Select an archived document first")
+        self.delete_btn.setEnabled(name is not None)
+        self.delete_btn.setToolTip(
+            f"Move “{display_title(name)}” to the trash (Delete)" if name
+            else "Select an archived document first")
         if name is None:
             self.subtitle.clear()
             self.preview.file_path = None
             self.preview.setHtml(self.placeholder())
             return
 
-        path = os.path.join(self.store.docs_path, name)
+        path = self.store.file_path(name)
         try:
             text = read_text(path)
         except NotUtf8Error:
@@ -243,7 +267,7 @@ class ArchiveDrawer(QWidget):
             text = f"# Could not read this document\n\n`{path}`\n\n`{e}`"
         entry = next((e for e in self.store.entries() if e["file"] == name), None)
         stamp = format_archived_at(entry["archived_at"]) if entry else "Archived"
-        self.subtitle.setText(f"{name}  ·  {stamp}")
+        self.subtitle.setText(f"archive/{name}  ·  {stamp}")
         # Lets relative links and images resolve as they do in a tab
         self.preview.file_path = path
         self.preview.setHtml(self.render_html(text))
@@ -265,12 +289,36 @@ class ArchiveDrawer(QWidget):
         if name is not None:
             self.unarchive(name)
 
+    def delete_selected(self):
+        name = self.selected_name()
+        if name is not None:
+            self.delete_requested.emit(name)
+
+    def show_list_menu(self, position):
+        item = self.list.itemAt(position)
+        if item is None:
+            return
+        self.list.setCurrentItem(item)
+        name = item.data(Qt.ItemDataRole.UserRole)
+        title = display_title(name)
+        menu = ContextMenu(self)
+        muted = self.is_dark and '#9aa5b1' or '#5d6d7e'
+        restore = menu.addAction(f"Unarchive “{title}”")
+        restore.setIcon(svg_icon("unarchive", muted, 15))
+        restore.triggered.connect(lambda: self.unarchive(name))
+        menu.addSeparator()
+        delete = menu.addAction(f"Delete “{title}”…\tDel")
+        delete.setIcon(svg_icon("discard", self.danger_color(), 15))
+        delete.triggered.connect(lambda: self.delete_requested.emit(name))
+        menu.exec(self.list.viewport().mapToGlobal(position))
+
     def unarchive(self, name):
         row = self.list.currentRow()
         if self.store.is_archived(name):
-            if not self.store.unarchive(name):
-                show_message(self, "Could not unarchive",
-                             f"Could not write the archive list to\n{self.store.path}",
+            try:
+                self.store.unarchive(name)
+            except ArchiveError as e:
+                show_message(self, "Could not unarchive", str(e),
                              self.colors, self.is_dark, ERROR)
                 return
             self.unarchived.emit(name)
