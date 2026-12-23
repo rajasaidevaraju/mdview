@@ -2,7 +2,19 @@
 
 A premium, theme-aware Markdown viewer built with Python and PyQt6. Designed for speed, aesthetics, and a seamless documentation experience.
 
-## ✨ Features
+![A document with a Mermaid diagram and a table, beside the explorer](media/screenshots/light.png)
+
+## Screenshots
+
+**Dark theme**, with highlighted code blocks:
+
+![A setup guide in the dark theme](media/screenshots/dark.png)
+
+**Built-in editor**, with Markdown highlighting:
+
+![The same guide open in the editor](media/screenshots/editor.png)
+
+## Features
 - **Adaptive Dark Mode**: Automatically follows the system theme, also when it changes while MdView is open, or a manual override (Light/Dark/System).
 - **Persistent Settings**: Remembers your theme, the window's size, the explorer's width and which of its folders are open, and the last file you opened.
 - **Window**: The toolbar doubles as the title bar, and the window's corners are rounded unless it is maximized or full screen.
@@ -25,14 +37,14 @@ A premium, theme-aware Markdown viewer built with Python and PyQt6. Designed for
 - **Zoom**: **Ctrl++** and **Ctrl+-** (or Ctrl+wheel) zoom a document, and **Ctrl+0** puts it back to normal size. Each document's zoom is remembered, and follows it when it is renamed, moved, archived or brought back inside MdView.
 - **UTF-8 Only**: Documents must be UTF-8. Saving keeps a file's Windows or Unix line endings, and its byte-order mark if it has one. Opening one in another encoding explains why it can't be shown and, when the encoding can be recognised (Windows-1252, Latin-1, UTF-16/32 with a byte-order mark), offers to convert the file in place, with a preview to check first.
 
-## 🚀 Installation & Setup
+## Installation & Setup
 
 MdView needs Python 3.10 or newer. Clone the project, then follow the steps for your system from the project folder. If you move the folder later, run the installer again.
 
 - **Linux**: [linux/README.md](linux/README.md)
 - **Windows**: [windows/README.md](windows/README.md)
 
-## 📊 Mermaid diagrams
+## Mermaid diagrams
 
 Fenced `mermaid` blocks render as diagrams in the preview:
 
@@ -47,7 +59,7 @@ current theme's colours and the bundled Inter font, and are cached as PNGs by
 source and theme. If a diagram fails, the preview shows its source and the error.
 Right-click a diagram to copy it as an image or copy its Mermaid source.
 
-## 🛠️ Usage
+## Usage
 Open MdView from your app menu, or run it from the project folder:
 
 ```bash
