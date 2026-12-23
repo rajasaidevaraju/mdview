@@ -40,8 +40,9 @@ from .shortcuts import (ARCHIVE_SHORTCUT, COPY_FOLDER_SHORTCUT, DRAWER_SHORTCUT,
 from .styles import (app_stylesheet,
                      markdown_css, tooltip_stylesheet)
 from .terminal import open_terminal
-from .textfiles import (DocumentChangedError, NotUtf8Error, convert_to_utf8, disk_version,
-                        in_format_of, read_text, read_versioned_text, write_atomic)
+from .textfiles import (WINDOWS, DocumentChangedError, NotUtf8Error, convert_to_utf8,
+                        disk_version, in_format_of, read_text, read_versioned_text,
+                        system_name_problem, write_atomic)
 from .theme import effective_dark_mode, theme_colors
 from .theme_picker import ThemePicker
 from .titlebar import FramelessWindow, WindowControls
@@ -101,6 +102,9 @@ class MarkdownViewer(QMainWindow):
         if self.single_file:
             docs_path = os.path.dirname(self.single_file)
             missing = None
+        if docs_path:
+            # One spelling throughout: Windows takes / and \ alike
+            docs_path = os.path.abspath(docs_path)
         self.docs_path = docs_path
         # The terminal opens in the docs folder
         self.project_path = docs_path
@@ -1117,6 +1121,8 @@ class MarkdownViewer(QMainWindow):
                 problem = "Give the document a name."
             elif "/" in title or "\\" in title or title in (".", ".."):
                 problem = "A name can't contain slashes."
+            elif system_name_problem(name):
+                problem = system_name_problem(name)
             elif os.path.lexists(path):
                 problem = (f"“{name}” already exists in {self.where(folder)}. "
                            "Pick another name.")
@@ -1681,6 +1687,8 @@ class MarkdownViewer(QMainWindow):
             return "A name can't contain slashes."
         if name.startswith("."):
             return "A name can't start with a dot: the folder would be hidden."
+        if system_name_problem(name):
+            return system_name_problem(name)
         if not parent and name == ARCHIVE_DIRNAME:
             return (f"“{ARCHIVE_DIRNAME}” is where archived documents are kept. "
                     "Pick another name.")
@@ -1752,8 +1760,10 @@ class MarkdownViewer(QMainWindow):
         if not ask_delete_folder(self, os.path.basename(rel), len(inside),
                                  self.colors, self.is_dark, dirty):
             return
+        released = self.watcher.release(path) if WINDOWS else []
         moved, _ = QFile.moveToTrash(path)
         if not moved:
+            self.watcher.resume(released)
             self.message("Could not delete",
                          f"Could not move the folder to the trash:\n{path}", ERROR)
             return
@@ -1861,9 +1871,11 @@ class MarkdownViewer(QMainWindow):
                 before[tab] = disk_version(tab.file_path)
             except OSError:
                 before[tab] = None
+        released = self.watcher.release(old) if WINDOWS and os.path.isdir(old) else []
         try:
             os.rename(old, new)
         except OSError as e:
+            self.watcher.resume(released)
             self.message(failure, str(e), ERROR)
             return False
         if not self.single_file:
@@ -1926,6 +1938,8 @@ class MarkdownViewer(QMainWindow):
                 problem = "Give the document a name."
             elif "/" in title or "\\" in title or title in (".", ".."):
                 problem = "A name can't contain slashes."
+            elif system_name_problem(name):
+                problem = system_name_problem(name)
             elif tab.file_path is None:
                 if any(t.title == title for t in self.document_tabs() if t is not tab):
                     problem = f"Another unsaved document is already called “{title}”."

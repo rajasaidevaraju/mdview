@@ -8,8 +8,10 @@ as mojibake.
 import codecs
 import errno
 import os
+import re
 import shutil
 import tempfile
+import time
 
 ENCODING_NAMES = {
     "utf-16": "UTF-16",
@@ -35,6 +37,29 @@ os.umask(_UMASK)
 
 # What filesystems without hard links (FAT, some network shares) answer
 _NO_LINKS = (errno.EPERM, errno.EOPNOTSUPP, errno.ENOSYS, errno.EMLINK)
+
+WINDOWS = os.name == "nt"
+# How often, and how far apart, to try replacing a file on Windows
+REPLACE_TRIES = 10
+REPLACE_WAIT = 0.05
+
+# What Windows keeps for itself in names. A colon is the worst: text saved as
+# "a:b.md" goes into a hidden stream of a file called "a".
+_WINDOWS_CHARACTERS = re.compile(r'[<>:"|?*\x00-\x1f]')
+_WINDOWS_DEVICES = re.compile(r"(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])\s*(\..*)?", re.IGNORECASE)
+
+
+def system_name_problem(name):
+    """Why this system can't have a file or folder called `name`, or None."""
+    if not WINDOWS:
+        return None
+    if _WINDOWS_CHARACTERS.search(name):
+        return 'A name can\'t contain any of < > : " | ? *'
+    if _WINDOWS_DEVICES.fullmatch(name):
+        return "Windows keeps that name for itself. Pick another name."
+    if name.endswith((".", " ")):
+        return "A name can't end with a dot or a space."
+    return None
 
 
 class NotUtf8Error(ValueError):
@@ -138,8 +163,26 @@ def in_format_of(path, text):
     return "\ufeff" + text if raw.startswith(codecs.BOM_UTF8) else text
 
 
+def _replace(tmp, path):
+    """Put the finished file `tmp` in the place of `path`."""
+    tries = REPLACE_TRIES if WINDOWS else 1
+    while True:
+        try:
+            return os.replace(tmp, path)
+        except PermissionError:
+            # Windows refuses while another program, often a virus scanner,
+            # has the file open, which tends to be over in a moment
+            tries -= 1
+            if tries <= 0:
+                raise
+            time.sleep(REPLACE_WAIT)
+
+
 def _publish_new(tmp, path):
     """Give the finished file `tmp` the name `path`, only if it is still free."""
+    if WINDOWS:
+        os.rename(tmp, path)  # There, it never replaces a file
+        return
     try:
         os.link(tmp, path)
         os.unlink(tmp)
@@ -162,6 +205,8 @@ def write_atomic(path, text, *, expected_version=_UNCHECKED):
         with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
             f.write(text)
             f.flush()
+            if WINDOWS:
+                f.close()  # An open file can't be renamed there
             if expected_version is None:
                 os.chmod(tmp, 0o666 & ~_UMASK)
                 _publish_new(tmp, path)
@@ -175,10 +220,14 @@ def write_atomic(path, text, *, expected_version=_UNCHECKED):
                     shutil.copymode(path, tmp)
                 else:
                     os.chmod(tmp, 0o666 & ~_UMASK)
-                os.replace(tmp, path)
-            return file_version(os.fstat(f.fileno()))
+                _replace(tmp, path)
+            return disk_version(path) if WINDOWS else file_version(os.fstat(f.fileno()))
     finally:
         try:
             os.unlink(tmp)
         except FileNotFoundError:
             pass
+        except PermissionError:
+            # Read-only, like the file it was to replace: Windows keeps those
+            os.chmod(tmp, 0o600)
+            os.unlink(tmp)

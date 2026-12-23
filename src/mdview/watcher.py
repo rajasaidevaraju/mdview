@@ -1,5 +1,6 @@
 """Debounced file-system watching for the docs folder."""
 
+import os
 from contextlib import contextmanager
 
 from PyQt6.QtCore import QFileSystemWatcher, QObject, QTimer, pyqtSignal
@@ -67,6 +68,26 @@ class DocsWatcher(QObject):
         """Watch one more folder, if it isn't already."""
         if path not in self.watcher.directories():
             self.watcher.addPath(path)
+
+    def release(self, path):
+        """Stop watching a folder and all that is in it; returns what was watched.
+
+        Windows won't move or delete a folder while something in it is watched.
+        """
+        def inside(watched):
+            watched = os.path.normcase(os.path.normpath(watched))
+            return watched == top or watched.startswith(top + os.sep)
+
+        top = os.path.normcase(os.path.normpath(path))
+        released = [p for p in self.watcher.directories() + self.watcher.files() if inside(p)]
+        if released:
+            self.watcher.removePaths(released)
+        return released
+
+    def resume(self, released):
+        """Watch again what `release` returned, as nothing was moved after all."""
+        if released:
+            self.watcher.addPaths(released)
 
     def on_dir_changed(self, path):
         self._dir_dirty = True

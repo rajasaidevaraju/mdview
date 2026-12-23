@@ -284,6 +284,11 @@ def _end_with_app(app_pid):
     processes would linger, holding their memory, until logout.
     """
     def watch():
+        if os.name == "nt":
+            # os.kill can't be used to look there: it would act on the app
+            import multiprocessing
+            multiprocessing.parent_process().join()
+            os._exit(0)
         try:
             import select
             # Readable once the app has exited

@@ -321,7 +321,11 @@ class MarkdownBrowser(QTextBrowser):
             candidates.append(os.path.join(os.path.dirname(self.file_path), relative))
         for candidate in candidates:
             real = os.path.realpath(candidate)
-            if os.path.commonpath([real, media]) == media and os.path.isfile(real):
+            try:
+                inside = os.path.commonpath([real, media]) == os.path.commonpath([media])
+            except ValueError:
+                inside = False  # On another drive, on Windows
+            if inside and os.path.isfile(real):
                 return real
         return None
 
