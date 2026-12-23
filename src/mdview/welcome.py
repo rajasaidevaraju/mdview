@@ -18,6 +18,8 @@ class WelcomePage(QWidget):
 
     def __init__(self, missing=None):
         super().__init__()
+        # Without this Qt leaves out the background, and the window is see-through
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         # The folder remembered from last time, if it has since gone
         self.missing = missing
 
@@ -89,6 +91,8 @@ class LoadingPage(QWidget):
 
     def __init__(self, icon_path, docs_path):
         super().__init__()
+        # Without this Qt leaves out the background, and the window is see-through
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         layout = QVBoxLayout(self)
         layout.setSpacing(0)
         layout.addStretch(3)

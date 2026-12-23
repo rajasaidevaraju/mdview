@@ -342,10 +342,22 @@ class MarkdownViewer(QMainWindow):
                 self.load_docs()
         # The "System" theme follows the desktop while the app is open
         QGuiApplication.styleHints().colorSchemeChanged.connect(self.system_theme_changed)
-        if not self.single_file:
-            # Arrow keys move between documents from the start, and no
-            # toolbar button wears a focus ring it was never given
-            self.explorer.tree.setFocus()
+        # A hidden widget can't take the focus, and Qt would then give it, with
+        # a focus ring, to a toolbar button. The pages hold it until the
+        # documents are there
+        self.pages.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+        self.pages.setFocus()
+        if self.loading is None:
+            self.focus_documents()
+
+    def focus_documents(self):
+        """Hand the focus the pages held to the explorer, so arrow keys move
+        between documents from the start, or to a document on its own."""
+        if self.focusWidget() is not self.pages or not self.docs_path:
+            return
+        view = self.current_view() if self.single_file else self.explorer.tree
+        if view is not None:
+            view.setFocus()
 
     # --- Window size ---
 
@@ -376,6 +388,7 @@ class MarkdownViewer(QMainWindow):
         self.pages.removeWidget(self.loading)
         self.loading.deleteLater()
         self.loading = None
+        self.focus_documents()
 
     def enter_single_file_mode(self):
         """One document on its own: hide everything that is about a folder."""
@@ -484,8 +497,11 @@ class MarkdownViewer(QMainWindow):
         self.restore_expanded_folders()
         if self.archive_drawer.isVisible():
             self.hide_archive()
+        # The welcome page's button is about to go, focus and all
+        self.pages.setFocus()
         self.show_folder_state()
         self.load_docs()
+        self.focus_documents()
         self.settings.setValue("docs_path", path)
 
     def show_shortcuts(self):

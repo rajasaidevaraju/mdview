@@ -86,7 +86,7 @@ def app_stylesheet(colors, is_dark):
         QPushButton[windowControl="true"] {{
             background: transparent;
             border: none;
-            border-radius: 0;
+            border-radius: 6px;
         }}
         QPushButton[windowControl="true"]:hover {{
             background: {colors['btn_bg']};
@@ -198,6 +198,8 @@ def app_stylesheet(colors, is_dark):
         }}
         QComboBox#themePicker QAbstractItemView::item {{
             padding: 6px 9px;
+            /* Keeps the rows' backgrounds apart */
+            margin: 2px 0px;
         }}
         QComboBox QAbstractItemView::item:hover,
         QComboBox QAbstractItemView::item:selected {{

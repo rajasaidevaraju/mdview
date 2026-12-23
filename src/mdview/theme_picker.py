@@ -1,6 +1,8 @@
 """The toolbar's theme dropdown: System, Light or Dark, as icons only."""
 
-from PyQt6.QtCore import QEvent, QSize, Qt, pyqtSignal
+import sys
+
+from PyQt6.QtCore import QEvent, QPoint, QSize, Qt, pyqtSignal
 from PyQt6.QtWidgets import (QApplication, QComboBox, QHBoxLayout, QLabel,
                              QListView, QSizePolicy)
 
@@ -10,6 +12,8 @@ from .icons import svg_icon, svg_pixmap
 THEME_ICONS = {"System": "monitor", "Light": "sun", "Dark": "moon"}
 
 ICON_SIZE = 16
+# Space between the button and the list below it
+POPUP_GAP = 4
 
 
 class ThemePicker(QComboBox):
@@ -86,7 +90,23 @@ class ThemePicker(QComboBox):
         # closed, and would open with that row lit instead of the current one
         viewport = self.view().viewport()
         QApplication.sendEvent(viewport, QEvent(QEvent.Type.Leave))
+        effect = Qt.UIEffect.UI_AnimateCombo
+        animated = QApplication.isEffectEnabled(effect)
+        if sys.platform == "win32":
+            # Qt unrolls a picture of the list there, with black corners and
+            # a shadow of its own, and then swaps it for the real one
+            QApplication.setEffectEnabled(effect, False)
         super().showPopup()
+        if sys.platform == "win32":
+            QApplication.setEffectEnabled(effect, animated)
         self.view().setCurrentIndex(self.model().index(self.currentIndex(), 0))
         # As wide as the button, not wider: the rows hold only an icon
-        self.view().window().setFixedWidth(self.width())
+        popup = self.view().window()
+        popup.setFixedWidth(self.width())
+        # See-through space in the popup itself: Wayland won't let it be moved
+        above = popup.mapToGlobal(QPoint(0, 0)).y() < self.mapToGlobal(QPoint(0, 0)).y()
+        popup.layout().setContentsMargins(0, 0 if above else POPUP_GAP,
+                                          0, POPUP_GAP if above else 0)
+        rows = sum(self.view().sizeHintForRow(i) for i in range(self.count()))
+        frame = self.view().height() - self.view().viewport().height()
+        popup.setFixedHeight(rows + frame + POPUP_GAP)

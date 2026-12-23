@@ -7,7 +7,11 @@ maximizes, its own buttons minimize, maximize and close, and the window's
 edges resize it. Moving and resizing are left to the window system
 (startSystemMove / startSystemResize), which also works on Wayland, where
 a window can't place itself.
+
+On Windows the system also rounds the corners: see `windows_frame`.
 """
+
+import sys
 
 from PyQt6.QtCore import QEvent, QObject, QRectF, QSize, Qt
 from PyQt6.QtGui import QPainter, QPainterPath
@@ -31,6 +35,11 @@ EDGE_CURSORS = {
     Qt.Edge.RightEdge | Qt.Edge.TopEdge: Qt.CursorShape.SizeBDiagCursor,
     Qt.Edge.LeftEdge | Qt.Edge.BottomEdge: Qt.CursorShape.SizeBDiagCursor,
 }
+
+
+def uses_windows_frame():
+    """Whether Windows itself, rather than this module, rounds the window."""
+    return sys.platform == "win32" and QApplication.platformName() == "windows"
 
 
 def toggle_maximized(window):
@@ -76,7 +85,7 @@ class WindowControls(QWidget):
     def update_icons(self):
         if self.colors is None:
             return
-        color = self.colors['text_main']
+        color = self.colors['text_muted']
         maximized = self.window_.isMaximized()
         self.minimize_btn.setIcon(svg_icon("window-minimize", color, 16))
         self.maximize_btn.setIcon(svg_icon("window-restore" if maximized
@@ -86,7 +95,7 @@ class WindowControls(QWidget):
 
     def _set_close_icon(self, hovered):
         if self.colors is not None:
-            color = "#ffffff" if hovered else self.colors['text_main']
+            color = "#ffffff" if hovered else self.colors['text_muted']
             self.close_btn.setIcon(svg_icon("cancel", color, 16))
 
     def eventFilter(self, watched, event):
@@ -151,9 +160,16 @@ class FramelessWindow(QObject):
         self.bar = bar
         self._cursor_set = False
         window.setWindowFlag(Qt.WindowType.FramelessWindowHint)
-        window.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-        self.corners = [WindowCorner(window, right, bottom)
-                        for right in (False, True) for bottom in (False, True)]
+        self.windows_frame = None
+        self.corners = []
+        if uses_windows_frame():
+            from .windows_frame import WindowsFrame
+            self.windows_frame = WindowsFrame()
+            QApplication.instance().installNativeEventFilter(self.windows_frame)
+        else:
+            window.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+            self.corners = [WindowCorner(window, right, bottom)
+                            for right in (False, True) for bottom in (False, True)]
         bar.installEventFilter(self)
         # Every widget's mouse moves pass through application filters, even
         # those not tracking the mouse, so the edges work over any content
@@ -168,6 +184,9 @@ class FramelessWindow(QObject):
         app = QApplication.instance()
         if app is not None:
             app.removeEventFilter(self)
+            if self.windows_frame is not None:
+                app.removeNativeEventFilter(self.windows_frame)
+                self.windows_frame = None
         if self._cursor_set:
             QApplication.restoreOverrideCursor()
             self._cursor_set = False
@@ -205,6 +224,10 @@ class FramelessWindow(QObject):
 
     def eventFilter(self, watched, event):
         kind = event.type()
+        if (self.windows_frame is not None and watched is self.window
+                and kind in (QEvent.Type.Show, QEvent.Type.WindowStateChange)
+                and not self.window.isFullScreen()):
+            self.windows_frame.apply(int(self.window.winId()))
         if kind == QEvent.Type.MouseMove and self._in_window(watched):
             if not event.buttons():
                 self._set_cursor(self._edges_at(event.globalPosition().toPoint()))
