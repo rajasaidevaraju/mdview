@@ -43,6 +43,10 @@ def saved_docs_folder(settings):
 
 def main():
     sys.excepthook = report_error
+    if sys.platform == "win32":
+        # Otherwise the taskbar files the window under Python, with its icon
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("mdview")
     app = QApplication(sys.argv)
     app.setApplicationName("mdview")
     app.setDesktopFileName("mdview")

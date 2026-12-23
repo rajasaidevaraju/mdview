@@ -13,6 +13,7 @@ from mdview import terminal
 REAL_TERMINALS = terminal.TERMINALS
 
 
+@unittest.skipIf(os.name == "nt", "for Linux terminals")
 class TerminalTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -62,6 +63,28 @@ class TerminalTests(unittest.TestCase):
         with patch("mdview.terminal.shutil.which",
                    side_effect=lambda name: None if name == "systemd-run" else which(name)):
             self.assertEqual(self.opened()[0], str(self.folder))
+
+
+@unittest.skipUnless(os.name == "nt", "for Windows")
+class WindowsTerminalTests(unittest.TestCase):
+    def test_starts_in_the_folder(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+            report = Path(folder) / "report"
+            program = Path(folder) / "faketerm.bat"
+            program.write_text("@cd > report.tmp\n@ren report.tmp report\n@exit\n")
+            with patch.object(terminal, "WINDOWS_TERMINALS", [("missing-terminal", []),
+                                                              (str(program), [])]):
+                self.assertEqual(terminal.open_terminal(folder), str(program))
+            end = time.monotonic() + 10
+            while not report.exists() and time.monotonic() < end:
+                time.sleep(0.05)
+            self.assertTrue(os.path.samefile(report.read_text().strip(), folder))
+
+    def test_windows_terminal_is_preferred(self):
+        with (patch("mdview.terminal.shutil.which", side_effect=lambda name: name),
+              patch("mdview.terminal.subprocess.Popen") as launch):
+            self.assertEqual(terminal.open_terminal("C:\\a;b"), "wt")
+        self.assertEqual(launch.call_args.args[0], ["wt", "-d", "C:\\a\\;b"])
 
 
 if __name__ == "__main__":

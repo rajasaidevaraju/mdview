@@ -1,7 +1,5 @@
 # Installing MdView on Windows
 
-> **Windows support is experimental.** The installer has not been tested on Windows yet. Known problems: saving a document fails, and the button that opens a terminal finds none.
-
 ## 1. Install Python
 
 Get 64-bit Python 3.10 or newer from [python.org](https://www.python.org/downloads/windows/).

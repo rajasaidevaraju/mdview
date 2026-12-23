@@ -23,6 +23,12 @@ TERMINALS = [
     ("x-terminal-emulator", []),
     ("xterm", []),
 ]
+# On Windows: Windows Terminal, or else a plain console window
+WINDOWS_TERMINALS = [
+    ("wt", ["-d", "{dir}"]),
+    ("powershell", []),
+    ("cmd", []),
+]
 
 
 def is_running(bus_name):
@@ -59,8 +65,26 @@ def as_own_app(command):
             f"--unit=app-{name}-{uuid4().hex[:12]}.scope", "--"] + command
 
 
+def _open_windows_terminal(directory):
+    for name, args in WINDOWS_TERMINALS:
+        path = shutil.which(name)
+        if not path:
+            continue
+        # A bare ; separates commands in Windows Terminal's arguments
+        command = [path] + [arg.format(dir=directory.replace(";", "\\;")) for arg in args]
+        try:
+            subprocess.Popen(command, cwd=directory,
+                             creationflags=subprocess.CREATE_NEW_CONSOLE)
+        except OSError:
+            continue
+        return name
+    return None
+
+
 def open_terminal(directory):
     """Open a new terminal window in `directory`; returns the command used, or None."""
+    if os.name == "nt":
+        return _open_windows_terminal(directory)
     for name, args in TERMINALS:
         path = shutil.which(name)
         if not path:
