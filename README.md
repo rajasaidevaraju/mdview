@@ -3,8 +3,9 @@
 A premium, theme-aware Markdown viewer built with Python and PyQt6. Designed for speed, aesthetics, and a seamless documentation experience.
 
 ## ✨ Features
-- **Adaptive Dark Mode**: Automatically follows system theme or manual override (Light/Dark/System).
-- **Persistent Settings**: Remembers your theme, the explorer's width and which of its folders are open, and the last file you opened.
+- **Adaptive Dark Mode**: Automatically follows the system theme, also when it changes while MdView is open, or a manual override (Light/Dark/System).
+- **Persistent Settings**: Remembers your theme, the window's size, the explorer's width and which of its folders are open, and the last file you opened.
+- **Window**: The toolbar doubles as the title bar, and the window's corners are rounded unless it is maximized or full screen.
 - **Explorer**: Documents are listed down the left side as a tree of the docs folder, like a code editor's explorer: subfolders first, then documents, alphabetically. Group documents by putting them in subfolders: make one with the explorer's *New folder* button or right-click menu, then drag documents (or whole folders) onto it. Groups are real folders, so the Files app and git see them too, and folders made outside MdView show up on their own. Right-click a folder to add a document or folder inside it, rename it (F2) or delete it (Del) — deleting moves it and its documents to the trash after asking. Open documents keep their unsaved edits when they or their folder are moved or renamed. **Ctrl+B** shows or hides the explorer, and **Ctrl+Shift+E** jumps to it; hidden folders and `archive/` are not listed.
 - **Premium Styling**: Syntax highlighting for code blocks, clean typography, and professional UI components.
 - **Built-in Editor**: Edit any doc in place (Ctrl+E) with markdown syntax highlighting, save with Ctrl+S, and see the rendered view update instantly. Unsaved documents are marked with a • in the explorer. Switching between the views keeps your place: the editor opens at the passage you were reading, and the view comes back showing the lines you were editing.
@@ -15,10 +16,14 @@ A premium, theme-aware Markdown viewer built with Python and PyQt6. Designed for
 - **New Documents**: Ctrl+N opens an empty document at the top of the explorer; saving it writes the file into the folder picked in the explorer (the one the document you were reading is in, or the folder you chose *New document here* on), under a name not already taken there. Dismiss one with Ctrl+W or its right-click menu — if it has unsaved text you are asked to save, discard, or keep editing.
 
 - **Delete**: Right-click a document in the explorer (or select it and press Del), or pick an entry in the archive drawer (its Delete button, right-click menu or the Delete key), to move the file to the system trash. It always asks first, and you can restore the file from the trash.
+- **Stars**: Triple-click a document in the explorer, or right-click it and choose *Star*, to mark it with a star; the same again removes it. Stars are remembered between sessions and follow a document when it is renamed, moved or archived and brought back inside MdView.
+- **Select Several Documents**: Ctrl+click documents in the explorer to pick them one by one, Shift+click for a range, or press Ctrl+A for all those showing; the open document stays open. Drag the selection to move them all, onto a folder or between two documents. Right-click it to star, unstar, archive or delete them all, or to copy their full paths as one comma-separated CSV row. Del and Ctrl+Shift+A in the explorer act on the whole selection too. Folders and never-saved documents are left out, and a click on any row goes back to selecting one.
 - **Copy File Path**: Right-click a document in the explorer and choose *Copy file path* to put its full path on the clipboard.
 - **Keyboard Shortcuts**: Press **Ctrl+/** (or the keyboard button beside the theme picker) for a panel listing every shortcut. **Ctrl+Q** quits, asking about unsaved edits first.
 - **Images**: Images referenced by a relative path are loaded from `media/` at the project root — `![](diagram.png)`, or `![](../media/diagram.png)` as written from `docs/`, which other previewers understand too. Relative paths that lead anywhere else are not loaded.
-- **UTF-8 Only**: Documents must be UTF-8. Opening one in another encoding explains why it can't be shown and, when the encoding can be recognised (Windows-1252, Latin-1, UTF-16/32 with a byte-order mark), offers to convert the file in place, with a preview to check first.
+- **Links Between Documents**: A link to another document in the open folder, such as `[setup](guides/setup.md#install)`, opens it in MdView at that heading. Other files open in their usual app.
+- **Zoom**: **Ctrl++** and **Ctrl+-** (or Ctrl+wheel) zoom a document, and **Ctrl+0** puts it back to normal size. Each document's zoom is remembered, and follows it when it is renamed, moved, archived or brought back inside MdView.
+- **UTF-8 Only**: Documents must be UTF-8. Saving keeps a file's Windows or Unix line endings, and its byte-order mark if it has one. Opening one in another encoding explains why it can't be shown and, when the encoding can be recognised (Windows-1252, Latin-1, UTF-16/32 with a byte-order mark), offers to convert the file in place, with a preview to check first.
 
 ## 🚀 Installation & Setup
 

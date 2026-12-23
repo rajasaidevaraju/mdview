@@ -7,30 +7,6 @@ from .fonts import mono_stack, ui_stack
 from .theme import theme_colors
 
 
-def button_style(color, hover, pressed=None):
-    if not pressed:
-        c = QColor(hover)
-        pressed = c.darker(115).name()
-
-    return f"""
-        QPushButton {{
-            background-color: {color};
-            color: white;
-            border: none;
-            border-radius: 6px;
-            padding: 7px 16px;
-            font-size: 13px;
-            margin-left: 5px;
-        }}
-        QPushButton:hover {{
-            background-color: {hover};
-        }}
-        QPushButton:pressed {{
-            background-color: {pressed};
-        }}
-    """
-
-
 def ghost_button_style(color, bg, hover_bg, disabled_color=None):
     """A neutral chip: grey background, with the colour in the label and icon."""
     c = QColor(color)
@@ -59,28 +35,16 @@ def ghost_button_style(color, bg, hover_bg, disabled_color=None):
     """
 
 
-def primary_button_style(colors, is_dark):
-    """Solid accent button with white text, for a dialog's main action.
+def font_rule():
+    """The bundled font for every kind of interface text.
 
-    The ghost chip's accent-on-grey label is too faint in the dark theme;
-    white on the accent clears WCAG AA in both themes. Same colours as the
-    toolbar's New button."""
-    hover = '#086bb6' if is_dark else colors['accent_hover']
+    The desktop's Qt theme sets its own font for each kind of widget (Ubuntu
+    Sans on GNOME), which wins over the application's. Documents and the
+    editor aren't listed: they choose their own fonts."""
     return f"""
-        QPushButton {{
-            background-color: {colors['accent']};
-            color: #ffffff;
-            border: none;
-            border-radius: 6px;
-            padding: 7px 16px;
-            font-size: 13px;
-            font-weight: 600;
-        }}
-        QPushButton:hover {{
-            background-color: {hover};
-        }}
-        QPushButton:pressed {{
-            background-color: #054b86;
+        QPushButton, QToolButton, QLabel, QLineEdit, QComboBox, QMenu, QToolTip,
+        QTreeView, QListView {{
+            font-family: {ui_stack()};
         }}
     """
 
@@ -92,6 +56,7 @@ def tooltip_stylesheet(colors, is_dark):
     edge instead of the palette's low-contrast greys."""
     return f"""
         QToolTip {{
+            font-family: {ui_stack()};
             background-color: {colors['tooltip_bg']};
             color: {colors['text_main']};
             border: 1px solid {colors['tooltip_border']};
@@ -107,10 +72,10 @@ def app_stylesheet(colors, is_dark):
     sb_hover = colors['scrollbar_hover']
 
     return f"""
+        {font_rule()}
         QToolBar {{
             background-color: {colors['toolbar_bg']};
             border: none;
-            border-bottom: 1px solid {colors['border']};
             padding: 8px 12px;
         }}
         QToolBar#mainToolbar {{
@@ -153,16 +118,16 @@ def app_stylesheet(colors, is_dark):
             background: {colors['btn_hover']};
         }}
         QPushButton#newDocument {{
-            background: {colors['accent']};
-            color: white;
+            background: {colors['tonal_bg']};
+            color: {colors['tonal_text']};
             font-weight: 600;
             padding: 0 12px;
         }}
         QPushButton#newDocument:hover {{
-            background: {'#086bb6' if is_dark else colors['accent_hover']};
+            background: {colors['tonal_hover']};
         }}
         QPushButton#newDocument:pressed {{
-            background: #054b86;
+            background: {colors['tonal_bg']};
         }}
         QPushButton[toolbarCommand="true"]:focus {{
             border-color: {colors['accent_hover']};
@@ -224,8 +189,12 @@ def app_stylesheet(colors, is_dark):
             min-height: 18px;
         }}
         QComboBox#themePicker {{
+            background-color: transparent;
             padding: 6px 22px 6px 9px;
             min-width: 0px;
+        }}
+        QComboBox#themePicker:hover, QComboBox#themePicker:on {{
+            background-color: {colors['btn_bg']};
         }}
         QComboBox#themePicker QAbstractItemView::item {{
             padding: 6px 9px;
@@ -236,48 +205,36 @@ def app_stylesheet(colors, is_dark):
             color: {colors['text_main']};
         }}
 
-        QScrollBar:vertical {{
+        /* A slim thumb floating on the page, wider under the pointer */
+        QScrollBar {{
             border: none;
-            background: {colors['bg_main']};
-            width: 12px;
+            background: transparent;
             margin: 0px;
         }}
-        QScrollBar::handle:vertical {{
+        QScrollBar:vertical {{ width: 12px; }}
+        QScrollBar:horizontal {{ height: 12px; }}
+        QScrollBar::handle {{
             background: {sb_handle};
-            min-height: 30px;
-            border-radius: 6px;
+            border-radius: 2px;
+            margin: 4px;
+        }}
+        QScrollBar::handle:vertical {{ min-height: 36px; }}
+        QScrollBar::handle:horizontal {{ min-width: 36px; }}
+        QScrollBar::handle:hover, QScrollBar::handle:pressed {{
+            background: {sb_hover};
+            border-radius: 4px;
             margin: 2px;
         }}
-        QScrollBar::handle:vertical:hover {{
-            background: {sb_hover};
-        }}
-        QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
+        QScrollBar::add-line, QScrollBar::sub-line {{
+            width: 0px;
             height: 0px;
         }}
-        QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{
+        QScrollBar::add-page, QScrollBar::sub-page {{
             background: none;
         }}
-
-        QScrollBar:horizontal {{
+        QAbstractScrollArea::corner {{
+            background: transparent;
             border: none;
-            background: {colors['bg_main']};
-            height: 12px;
-            margin: 0px;
-        }}
-        QScrollBar::handle:horizontal {{
-            background: {sb_handle};
-            min-width: 30px;
-            border-radius: 6px;
-            margin: 2px;
-        }}
-        QScrollBar::handle:horizontal:hover {{
-            background: {sb_hover};
-        }}
-        QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{
-            width: 0px;
-        }}
-        QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {{
-            background: none;
         }}
 
         /* The documents' pages; the explorer is how you move between them */
@@ -342,7 +299,15 @@ def app_stylesheet(colors, is_dark):
             background: transparent;
         }}
         #sidebarSplit::handle {{
-            background-color: {colors['border']};
+            background-color: {colors['bg_main']};
+        }}
+        /* The documents: a sheet on the chrome, its corner rounded off by
+           SheetCorner */
+        #documents {{
+            background-color: {colors['bg_tab_pane']};
+            border: none;
+            border-top: 1px solid {colors['border']};
+            border-left: 1px solid {colors['border']};
         }}
 
         /* A floating card of rounded rows, like the toasts */
@@ -382,6 +347,13 @@ def app_stylesheet(colors, is_dark):
             height: 1px;
             background: {colors['popup_border']};
             margin: 5px 8px;
+        }}
+        /* What an empty or unreadable docs folder shows instead of a document */
+        #notice {{
+            color: {colors['text_muted']};
+            background: {colors['bg_tab_pane']};
+            font-size: 15px;
+            padding: 32px;
         }}
         QTextBrowser {{
             selection-background-color: {colors['selection_bg']};
@@ -561,7 +533,9 @@ def markdown_css(colors, is_dark):
             font-family: {mono_stack()};
         }}
         code {{ 
-            background: {colors['inline_code_bg']};
+            /* All but clear: it marks the text as inline code for the browser,
+               which paints the rounded chip behind it */
+            background: rgba(128, 128, 128, 1%);
             padding: 3px 6px; 
             border-radius: 4px; 
             font-family: {mono_stack()};
@@ -620,11 +594,11 @@ def markdown_css(colors, is_dark):
         a {{ color: {colors['accent']}; text-decoration: none; font-weight: 500; }}
         a:hover {{ text-decoration: underline; color: {colors['accent_hover']}; }}
         blockquote {{ 
-            border-left: 5px solid {colors['accent']}; 
-            padding: 10px 20px; 
-            background: {colors['blockquote_bg']}; 
+            /* All but clear: it marks the quote for the browser, which paints
+               an accent bar beside it. Qt ignores borders and padding here */
+            background: rgba(128, 128, 128, 1%);
             color: {colors['quote_text']}; 
-            margin: 20px 0;
+            margin: 20px 0 20px 20px;
             font-style: italic;
         }}
         img {{ max-width: 100%; height: auto; border-radius: 8px; margin: 20px 0; }}

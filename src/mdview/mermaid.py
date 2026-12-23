@@ -24,10 +24,11 @@ from PyQt6.QtGui import QImage
 
 from .fonts import FONT_DIR
 
-# Processes that draw diagrams side by side, leaving a core for the UI
-DRAWERS = max(1, min(4, (os.cpu_count() or 2) - 1))
-# Their ~27 MB each is given back once diagrams stop coming
-DRAWERS_IDLE_SECONDS = 60
+# Processes that draw diagrams side by side, leaving a core for the UI. More
+# would draw a page of many diagrams sooner, at ~50 MB each in a system monitor
+DRAWERS = max(1, min(2, (os.cpu_count() or 2) - 1))
+# Their memory is given back once diagrams stop coming
+DRAWERS_IDLE_SECONDS = 15
 # A separate queue keeps diagrams from delaying Markdown previews. One
 # thread per drawer: each mostly waits on its drawing process.
 worker = ThreadPoolExecutor(max_workers=DRAWERS, thread_name_prefix="mdview-mermaid")

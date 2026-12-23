@@ -9,13 +9,16 @@ edges resize it. Moving and resizing are left to the window system
 a window can't place itself.
 """
 
-from PyQt6.QtCore import QEvent, QObject, QSize, Qt
+from PyQt6.QtCore import QEvent, QObject, QRectF, QSize, Qt
+from PyQt6.QtGui import QPainter, QPainterPath
 from PyQt6.QtWidgets import QApplication, QHBoxLayout, QPushButton, QWidget
 
 from .icons import svg_icon
 
 # How far in from the window's edge the pointer resizes it
 RESIZE_MARGIN = 5
+# How round the window's corners are, unless it fills the screen
+WINDOW_RADIUS = 10
 CONTROL_SIZE = QSize(46, 32)
 
 EDGE_CURSORS = {
@@ -95,8 +98,52 @@ class WindowControls(QWidget):
         return False
 
 
+class WindowCorner(QWidget):
+    """Cuts one corner of the window round, through whatever is in it.
+
+    The window is see-through where nothing is painted, so wiping the pixels
+    outside the curve leaves the desktop showing there, with a smooth edge
+    that a window mask can't give."""
+
+    def __init__(self, window, right, bottom):
+        super().__init__(window)
+        self.right, self.bottom = right, bottom
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.setFixedSize(WINDOW_RADIUS, WINDOW_RADIUS)
+        window.installEventFilter(self)
+        self.place()
+
+    def place(self):
+        window = self.parentWidget()
+        self.move(window.width() - WINDOW_RADIUS if self.right else 0,
+                  window.height() - WINDOW_RADIUS if self.bottom else 0)
+        self.setVisible(not (window.isMaximized() or window.isFullScreen()))
+        self.raise_()
+
+    def eventFilter(self, _window, event):
+        # Above widgets added later too
+        if event.type() in (QEvent.Type.Resize, QEvent.Type.Show, QEvent.Type.ChildAdded,
+                            QEvent.Type.WindowStateChange):
+            self.place()
+        return False
+
+    def paintEvent(self, _event):
+        size = 2 * WINDOW_RADIUS
+        outside = QPainterPath()
+        outside.addRect(QRectF(self.rect()))
+        circle = QPainterPath()
+        circle.addEllipse(QRectF(-WINDOW_RADIUS if self.right else 0,
+                                 -WINDOW_RADIUS if self.bottom else 0, size, size))
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationOut)
+        painter.fillPath(outside.subtracted(circle), Qt.GlobalColor.black)
+        painter.end()
+
+
 class FramelessWindow(QObject):
-    """Moves `window` by dragging `bar`, and resizes it from its edges."""
+    """Moves `window` by dragging `bar`, resizes it from its edges, and rounds
+    its corners."""
 
     def __init__(self, window, bar):
         super().__init__(window)
@@ -104,6 +151,9 @@ class FramelessWindow(QObject):
         self.bar = bar
         self._cursor_set = False
         window.setWindowFlag(Qt.WindowType.FramelessWindowHint)
+        window.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.corners = [WindowCorner(window, right, bottom)
+                        for right in (False, True) for bottom in (False, True)]
         bar.installEventFilter(self)
         # Every widget's mouse moves pass through application filters, even
         # those not tracking the mouse, so the edges work over any content

@@ -77,6 +77,10 @@ class ThemePicker(QComboBox):
             self.setItemIcon(i, svg_icon(THEME_ICONS[self.itemData(i)], color, ICON_SIZE))
         self.arrow.setPixmap(svg_pixmap("chevron-down", muted, 12, self.devicePixelRatioF()))
 
+    def wheelEvent(self, event):
+        # Scrolling past the closed picker must not switch the theme
+        event.ignore()
+
     def showPopup(self):
         # Item views remember the row last hovered even after the popup
         # closed, and would open with that row lit instead of the current one

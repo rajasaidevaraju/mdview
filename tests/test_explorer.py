@@ -9,10 +9,12 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PyQt6.QtCore import QSettings
+from PyQt6.QtCore import QEvent, QMimeData, QPointF, QSettings, Qt
+from PyQt6.QtGui import QDropEvent, QMouseEvent
+from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication
 
-from mdview.explorer import DOCUMENT, FOLDER, KIND, PAYLOAD
+from mdview.explorer import DOCUMENT, FOLDER, KIND, PAYLOAD, STARRED
 from mdview.window import MarkdownViewer
 
 
@@ -53,8 +55,15 @@ class ExplorerTests(unittest.TestCase):
         settings = QSettings(self.settings_file, QSettings.Format.IniFormat)
         with patch("mdview.window.QSettings", return_value=settings):
             window = MarkdownViewer(str(self.folder))
-        self.addCleanup(window.deleteLater)
+        self.addCleanup(self.destroy, window)
         return window
+
+    @staticmethod
+    def destroy(window):
+        # At once: with no event loop running, deleteLater alone leaves every
+        # window alive, and each new one restyles them all
+        window.deleteLater()
+        QApplication.sendPostedEvents(window, QEvent.Type.DeferredDelete.value)
 
     def rels(self):
         return [self.window.relpath(t.file_path) for t in self.window.document_tabs()
@@ -326,6 +335,220 @@ class ExplorerTests(unittest.TestCase):
         finally:
             tree._dragging = None
             tree.rest_on(None)
+
+    def click(self, rel, times):
+        """Click a row as a person does: Qt reports every second press as a
+        double click."""
+        tree = self.window.explorer.tree
+        item = self.window.explorer.item_for_tab(self.tab(rel))
+        pos = tree.visualItemRect(item).center()
+        left, none = Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier
+        for i in range(times):
+            if i % 2:
+                QTest.mouseDClick(tree.viewport(), left, none, pos)
+            else:
+                QTest.mouseClick(tree.viewport(), left, none, pos)
+
+    def starred(self, window=None):
+        window = window or self.window
+        return sorted(window.relpath(t.file_path) for t in window.document_tabs()
+                      if window.explorer.item_for_tab(t).data(0, STARRED))
+
+    def test_triple_click_stars_and_unstars(self):
+        self.window.show()
+        self.click("b.md", 2)
+        self.window.explorer.tree._double_clicked = None  # as after a pause
+        self.assertEqual(self.starred(), [])
+        self.click("b.md", 3)
+        self.assertEqual(self.starred(), ["b.md"])
+        self.assertEqual(self.starred(self.open_window()), ["b.md"])
+        self.click("b.md", 3)
+        self.assertEqual(self.starred(), [])
+        self.assertEqual(self.starred(self.open_window()), [])
+        self.click("b.md", 2)
+        self.click("A.md", 1)
+        self.assertEqual(self.starred(), [])
+
+    def test_stars_follow_moves_and_go_with_deleted_files(self):
+        window = self.window
+        for rel in ("b.md", "guides/setup.md"):
+            window.toggle_star(self.tab(rel))
+        window.move_item(FOLDER, "guides", "Zeta")
+        window.move_item(DOCUMENT, self.tab("b.md"), "empty")
+        self.assertEqual(self.starred(), ["Zeta/guides/setup.md", "empty/b.md"])
+        window.archive_tab(self.tab("empty/b.md"))
+        self.assertEqual(self.starred(), ["Zeta/guides/setup.md"])
+        with patch("mdview.window.ask_delete", return_value=True):
+            window.delete_archived("b.md")
+        self.assertEqual(window.saved_stars(), {"Zeta/guides/setup.md"})
+        with patch("mdview.window.ask_delete_folder", return_value=True):
+            window.delete_folder("Zeta")
+        self.assertEqual(window.saved_stars(), set())
+
+    def pick(self, rel, modifier=Qt.KeyboardModifier.NoModifier,
+             button=Qt.MouseButton.LeftButton):
+        tree = self.window.explorer.tree
+        item = (self.window.explorer.item_for_folder(rel)
+                or self.window.explorer.item_for_tab(self.tab(rel)))
+        QTest.mouseClick(tree.viewport(), button, modifier, tree.visualItemRect(item).center())
+        tree._double_clicked = None
+
+    def picked(self):
+        return [self.window.relpath(t.file_path) for t in self.window.explorer.selected_tabs()]
+
+    def open_rel(self):
+        return self.window.relpath(self.window.current_tab().file_path)
+
+    def test_selecting_several(self):
+        ctrl, shift = Qt.KeyboardModifier.ControlModifier, Qt.KeyboardModifier.ShiftModifier
+        window, tree = self.window, self.window.explorer.tree
+        window.show()
+        window.explorer.item_for_folder("guides").setExpanded(True)
+        self.pick("guides/setup.md")
+        self.pick("A.md", ctrl)
+        self.assertEqual(self.picked(), ["guides/setup.md", "A.md"])
+        self.assertEqual(self.open_rel(), "guides/setup.md")
+        # A refresh and a right click keep the selection
+        window.load_docs()
+        self.pick("A.md", button=Qt.MouseButton.RightButton)
+        self.assertEqual(self.picked(), ["guides/setup.md", "A.md"])
+        self.assertEqual(self.open_rel(), "guides/setup.md")
+        # The menu is the one for several, and only on a selected row
+        labels = []
+        with patch("mdview.window.ContextMenu.exec",
+                   lambda menu, _pos: labels.append([a.text() for a in menu.actions()])):
+            for rel in ("A.md", "b.md"):
+                window.show_explorer_menu(tree.visualItemRect(
+                    window.explorer.item_for_tab(self.tab(rel))).center())
+        self.assertIn("Copy file paths", labels[0])
+        self.assertNotIn("Copy file paths", labels[1])
+        self.assertFalse([text for menu in labels for text in menu if "archived" in text])
+        # A folder is neither added nor opened
+        self.pick("Zeta", ctrl)
+        self.assertEqual(self.picked(), ["guides/setup.md", "A.md"])
+        self.assertFalse(window.explorer.item_for_folder("Zeta").isExpanded())
+        # Documents hidden by closing their folder don't count
+        window.explorer.item_for_folder("guides").setExpanded(False)
+        self.assertEqual(self.picked(), [])
+        window.explorer.item_for_folder("guides").setExpanded(True)
+        # A plain click goes back to one, and opens it
+        self.pick("A.md")
+        self.assertEqual((self.picked(), self.open_rel()), ([], "A.md"))
+        # A range skips the folders in it, and can shrink again
+        self.pick("guides/setup.md")
+        self.pick("b.md", shift)
+        self.assertEqual(self.picked(), ["guides/setup.md", "A.md", "b.md"])
+        self.pick("A.md", shift)
+        self.assertEqual(self.picked(), ["guides/setup.md", "A.md"])
+        # The row left after a Ctrl+click is the one acted on
+        self.pick("A.md", ctrl)
+        self.assertIs(window.explorer_selection()[1], self.tab("guides/setup.md"))
+        # Taking the last one out goes back to the open document
+        self.pick("guides/setup.md", ctrl)
+        self.assertEqual(len(tree.selectedItems()), 1)
+        tree.selectAll()
+        self.assertEqual(self.picked(),
+                         ["guides/deep/notes.md", "guides/setup.md", "A.md", "b.md"])
+
+    def test_a_drag_from_a_selected_row_carries_the_selection(self):
+        window, tree = self.window, self.window.explorer.tree
+        window.show()
+        self.pick("A.md")
+        self.pick("b.md", Qt.KeyboardModifier.ControlModifier)
+        carried = []
+        pos = tree.visualItemRect(window.explorer.item_for_tab(self.tab("b.md"))).center()
+        with patch("mdview.explorer.QDrag.exec",
+                   lambda *_: carried.extend(r.text(0) for r in tree._dragging_several)):
+            QTest.mousePress(tree.viewport(), Qt.MouseButton.LeftButton, pos=pos)
+            for step in (15, 30):
+                move = QPointF(pos.x() + step, pos.y())
+                self.app.sendEvent(tree.viewport(), QMouseEvent(
+                    QEvent.Type.MouseMove, move, tree.viewport().mapToGlobal(move),
+                    Qt.MouseButton.NoButton, Qt.MouseButton.LeftButton,
+                    Qt.KeyboardModifier.NoModifier))
+        self.assertEqual(carried, ["A", "b"])
+        self.assertEqual(self.open_rel(), "A.md")
+
+    def test_actions_on_several(self):
+        window = self.window
+        tabs = [self.tab("A.md"), self.tab("guides/setup.md")]
+        window.toggle_star(tabs[0])
+        window.set_stars(tabs, True)
+        self.assertEqual(self.starred(), ["A.md", "guides/setup.md"])
+        window.set_stars(tabs, False)
+        self.assertEqual(self.starred(), [])
+
+        (self.folder / "x, y.md").write_text("x")
+        window.load_docs()
+        self.assertEqual(window.csv_paths([tabs[0], self.tab("x, y.md")]),
+                         f'{self.folder}/A.md,"{self.folder}/x, y.md"')
+
+        with patch("mdview.window.ask_delete_several", return_value=False):
+            window.delete_tabs(tabs)
+        self.assertTrue((self.folder / "A.md").exists())
+        with patch("mdview.window.ask_delete_several", return_value=True) as ask:
+            window.delete_tabs(tabs)
+        ask.assert_called_once()
+        self.assertEqual(self.rels(), ["guides/deep/notes.md", "Zeta/z.md", "b.md", "x, y.md"])
+
+        # One that can't be archived is reported, and the rest still are
+        (self.folder / "archive" / "z.md").write_text("taken")
+        with patch.object(window, "message") as message:
+            window.archive_tabs([self.tab("Zeta/z.md"), self.tab("b.md")])
+        message.assert_called_once()
+        self.assertEqual(self.rels(), ["guides/deep/notes.md", "Zeta/z.md", "x, y.md"])
+        self.assertTrue((self.folder / "archive" / "b.md").exists())
+
+    def drop_several(self, rels, onto, below=False):
+        """Drag these rows onto a folder, or to just above or below a document."""
+        tree, explorer = self.window.explorer.tree, self.window.explorer
+        explorer.select_tabs([self.tab(rel) for rel in rels])
+        tree._dragging_several = tree.selected_documents()
+        tree._dragging = tree._dragging_several[0]
+        row = explorer.item_for_folder(onto)
+        rect = tree.visualItemRect(row or explorer.item_for_tab(self.tab(onto)))
+        pos = rect.center() if row else rect.bottomLeft() if below else rect.topLeft()
+        event = QDropEvent(QPointF(pos), Qt.DropAction.MoveAction, QMimeData(),
+                           Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+        try:
+            tree.dropEvent(event)
+        finally:
+            tree._dragging, tree._dragging_several = None, []
+        self.app.processEvents()
+
+    def top(self):
+        return [rel for rel in self.rels() if "/" not in rel]
+
+    def test_dragging_several_onto_a_folder(self):
+        self.window.show()
+        self.window.explorer.item_for_folder("guides").setExpanded(True)
+        self.drop_several(["A.md", "guides/setup.md", "b.md"], "guides")
+        self.assertEqual([r for r in self.rels() if r.startswith("guides/")],
+                         ["guides/deep/notes.md", "guides/setup.md", "guides/A.md", "guides/b.md"])
+        self.assertTrue((self.folder / "guides" / "A.md").exists())
+        self.assertEqual(self.picked(), ["guides/setup.md", "guides/A.md", "guides/b.md"])
+
+    def test_dragging_several_between_documents(self):
+        for name in ("c.md", "d.md"):
+            (self.folder / name).write_text("x")
+        self.window.load_docs()
+        self.window.show()
+        self.window.explorer.item_for_folder("guides").setExpanded(True)
+        self.assertEqual(self.top(), ["A.md", "b.md", "c.md", "d.md"])
+        # Next to one of their own, and one from another folder
+        self.drop_several(["A.md", "c.md"], "c.md", below=True)
+        self.assertEqual(self.top(), ["b.md", "A.md", "c.md", "d.md"])
+        self.drop_several(["guides/setup.md", "d.md"], "b.md")
+        self.assertEqual(self.top(), ["setup.md", "d.md", "b.md", "A.md", "c.md"])
+
+    def test_moving_several_reports_names_taken(self):
+        (self.folder / "guides" / "b.md").write_text("theirs")
+        self.window.load_docs()
+        with patch.object(self.window, "message") as message:
+            self.window.move_documents([self.tab("A.md"), self.tab("b.md")], "guides")
+        message.assert_called_once()
+        self.assertEqual(self.top(), ["b.md"])
+        self.assertEqual((self.folder / "guides" / "b.md").read_text(), "theirs")
 
 
 if __name__ == "__main__":

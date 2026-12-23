@@ -19,7 +19,7 @@ from .archive import ArchiveError
 from .dialogs import ERROR, show_message
 from .icons import svg_icon, svg_pixmap
 from .shortcuts import ARCHIVE_SHORTCUT, DRAWER_SHORTCUT
-from .styles import ghost_button_style, table_border_color
+from .styles import table_border_color
 from .textfiles import NotUtf8Error, read_text
 
 
@@ -122,6 +122,10 @@ class ArchiveDrawer(QWidget):
         self.delete_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.delete_btn.clicked.connect(self.delete_selected)
         header_layout.addWidget(self.delete_btn)
+        for button in (self.unarchive_btn, self.delete_btn):
+            # The toolbar's look, and its focus ring for the keyboard only
+            button.setProperty("toolbarCommand", True)
+            button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
 
         self.close_btn = QToolButton()
         self.close_btn.setAutoRaise(True)
@@ -169,19 +173,15 @@ class ArchiveDrawer(QWidget):
         self.preview.apply_hover_colors(colors['accent'])
         self.preview.apply_marker_color(colors['accent'], colors['text_muted'])
         self.preview.apply_heading_colors(colors['table_border'], colors['table_border'])
-        self.preview.apply_code_colors(colors['pre_border'], colors['text_muted'])
+        self.preview.apply_code_colors(colors['pre_border'], colors['text_muted'],
+                                       colors['inline_code_bg'])
         self.preview.apply_table_colors(colors['html_bg'], table_border_color(is_dark))
         ratio = self.devicePixelRatioF()
         self.header_icon.setPixmap(svg_pixmap("archive", colors['accent'], 17, ratio))
         self.close_btn.setIcon(svg_icon("cancel", colors['text_main'], 15))
-        color = is_dark and '#4ec98a' or '#1e8449'
-        self.unarchive_btn.setIcon(svg_icon("unarchive", color))
-        self.unarchive_btn.setStyleSheet(ghost_button_style(
-            color, colors['btn_bg'], colors['btn_hover'], colors['text_disabled']))
-        danger = self.danger_color()
-        self.delete_btn.setIcon(svg_icon("discard", danger))
-        self.delete_btn.setStyleSheet(ghost_button_style(
-            danger, colors['btn_bg'], colors['btn_hover'], colors['text_disabled']))
+        self.unarchive_btn.setIcon(svg_icon("unarchive", colors['text_main']))
+        # Red in the icon alone, as in the context menus
+        self.delete_btn.setIcon(svg_icon("discard", self.danger_color()))
         self.show_selected()
 
     def danger_color(self):

@@ -20,9 +20,12 @@ MONO_FAMILY = "JetBrains Mono"
 UI_FALLBACK = "sans-serif"
 MONO_FALLBACK = "monospace"
 
-# Inter runs small for its point size; the editor's mono is set to match
+# Menus, buttons and lists
 UI_POINT_SIZE = 10
-EDITOR_POINT_SIZE = 11
+# Documents are for reading, so they start larger than the interface. Inter
+# runs small for its point size; the editor's mono is set to match
+DOCUMENT_POINT_SIZE = 14
+EDITOR_POINT_SIZE = 15
 
 _loaded = None
 

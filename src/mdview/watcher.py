@@ -63,6 +63,11 @@ class DocsWatcher(QObject):
         if path not in self.watcher.files():
             self.watcher.addPath(path)
 
+    def watch_folder(self, path):
+        """Watch one more folder, if it isn't already."""
+        if path not in self.watcher.directories():
+            self.watcher.addPath(path)
+
     def on_dir_changed(self, path):
         self._dir_dirty = True
         self._timer.start()

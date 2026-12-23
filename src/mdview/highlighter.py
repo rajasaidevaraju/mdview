@@ -9,7 +9,8 @@ from .theme import theme_colors
 class MarkdownHighlighter(QSyntaxHighlighter):
     """Syntax highlighting for raw markdown in the in-app editor."""
 
-    FENCE = QRegularExpression(r"^\s{0,3}(```|~~~)")
+    # A backtick fence's info string can't hold a backtick: that is inline code
+    FENCE = QRegularExpression(r"^\s{0,3}(`{3,}(?=[^`]*$)|~{3,})(.*)$")
 
     def __init__(self, document, is_dark=True):
         super().__init__(document)
@@ -52,15 +53,25 @@ class MarkdownHighlighter(QSyntaxHighlighter):
         self.rehighlight()
 
     def highlightBlock(self, text):
-        # Fenced blocks run across lines, so carry the state between blocks
-        in_fence = self.previousBlockState() == 1
-        if self.FENCE.match(text).hasMatch():
+        # Fenced blocks run across lines, so carry the open fence between
+        # blocks: twice its length, plus one for tildes. Only a fence of the
+        # same kind, at least as long and with nothing after it, closes it,
+        # so an example fence inside a longer one stays code.
+        opened = max(0, self.previousBlockState())
+        match = self.FENCE.match(text)
+        if match.hasMatch():
+            fence = match.captured(1)
+            state = 2 * len(fence) + (fence[0] == "~")
+            if not opened:
+                opened = state
+            elif (state % 2 == opened % 2 and state >= opened
+                  and not match.captured(2).strip()):
+                self.setFormat(0, len(text), self.fence_format)
+                self.setCurrentBlockState(0)
+                return
+        if opened:
             self.setFormat(0, len(text), self.fence_format)
-            self.setCurrentBlockState(0 if in_fence else 1)
-            return
-        if in_fence:
-            self.setFormat(0, len(text), self.fence_format)
-            self.setCurrentBlockState(1)
+            self.setCurrentBlockState(opened)
             return
 
         self.setCurrentBlockState(0)

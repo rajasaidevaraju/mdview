@@ -6,6 +6,7 @@ as mojibake.
 """
 
 import codecs
+import errno
 import os
 import shutil
 import tempfile
@@ -24,6 +25,16 @@ _BOMS = (
     (codecs.BOM_UTF16_LE, "utf-16"),
     (codecs.BOM_UTF16_BE, "utf-16"),
 )
+
+
+# Temporary files are private to the user; a new document should get the same
+# permissions any other program would give it. Read once, at import: asking
+# means setting it, which other threads would see.
+_UMASK = os.umask(0o077)
+os.umask(_UMASK)
+
+# What filesystems without hard links (FAT, some network shares) answer
+_NO_LINKS = (errno.EPERM, errno.EOPNOTSUPP, errno.ENOSYS, errno.EMLINK)
 
 
 class NotUtf8Error(ValueError):
@@ -66,9 +77,14 @@ def read_text(path):
 
 
 def read_versioned_text(path):
-    """The document's text; raises NotUtf8Error for any other encoding."""
+    """The document's text; raises NotUtf8Error for any other encoding.
+
+    A byte-order mark is left out: shown, it would be a stray character that
+    keeps a heading on the first line from being one. Line endings come back
+    as "\n". `in_format_of` puts both back on saving.
+    """
     try:
-        with open(path, "r", encoding="utf-8") as f:
+        with open(path, "r", encoding="utf-8-sig") as f:
             version = file_version(os.fstat(f.fileno()))
             return f.read(), version
     except UnicodeDecodeError:
@@ -105,6 +121,36 @@ def convert_to_utf8(path, encoding):
     write_atomic(path, text)
 
 
+def in_format_of(path, text):
+    """`text` with the line endings and byte-order mark of the file at `path`.
+
+    The editor knows only "\n", so without this, saving a file written on
+    Windows would change every one of its lines.
+    """
+    try:
+        with open(path, "rb") as f:
+            raw = f.read()
+    except FileNotFoundError:
+        return text
+    windows = raw.count(b"\r\n")
+    if windows > raw.count(b"\n") - windows:
+        text = text.replace("\n", "\r\n")
+    return "\ufeff" + text if raw.startswith(codecs.BOM_UTF8) else text
+
+
+def _publish_new(tmp, path):
+    """Give the finished file `tmp` the name `path`, only if it is still free."""
+    try:
+        os.link(tmp, path)
+        os.unlink(tmp)
+    except OSError as error:
+        if error.errno not in _NO_LINKS:
+            raise
+        # Claim the name with an empty file, then put the real one over it
+        os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+        os.replace(tmp, path)
+
+
 _UNCHECKED = object()
 
 
@@ -117,9 +163,8 @@ def write_atomic(path, text, *, expected_version=_UNCHECKED):
             f.write(text)
             f.flush()
             if expected_version is None:
-                # Link the complete file only if the destination is still free.
-                os.link(tmp, path)
-                os.unlink(tmp)
+                os.chmod(tmp, 0o666 & ~_UMASK)
+                _publish_new(tmp, path)
             else:
                 actual = disk_version(path)
                 if expected_version is not _UNCHECKED and actual != expected_version:
@@ -128,6 +173,8 @@ def write_atomic(path, text, *, expected_version=_UNCHECKED):
                     if expected_version is not _UNCHECKED and not os.access(path, os.W_OK):
                         raise PermissionError(f"Cannot write to {path}")
                     shutil.copymode(path, tmp)
+                else:
+                    os.chmod(tmp, 0o666 & ~_UMASK)
                 os.replace(tmp, path)
             return file_version(os.fstat(f.fileno()))
     finally:

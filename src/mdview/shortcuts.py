@@ -38,6 +38,8 @@ SHORTCUTS = [
     ("Explorer", (EXPLORER_FOCUS_SHORTCUT,), "Go to the explorer", "focus_explorer"),
     ("Explorer", ("F2",), "Rename the selected file or folder (in the explorer)", None),
     ("Explorer", ("Del",), "Delete the selected file or folder (in the explorer)", None),
+    ("Explorer", ("Ctrl+Click", "Shift+Click"), "Select several documents (in the explorer)", None),
+    ("Explorer", ("Triple-click",), "Star or unstar a document (in the explorer)", None),
 
     ("Editing", ("Tab",), "Indent the selected lines", None),
     ("Editing", ("Shift+Tab",), "Unindent the selected lines", None),
@@ -56,6 +58,7 @@ SHORTCUTS = [
     # Ctrl+= is the same key as Ctrl++ without Shift on most layouts
     ("View", ("Ctrl++", "Ctrl+="), "Zoom in", "zoom_in"),
     ("View", ("Ctrl+-",), "Zoom out", "zoom_out"),
+    ("View", ("Ctrl+0",), "Back to normal size", "reset_zoom"),
 
     ("App", (OPEN_FOLDER_SHORTCUT,), "Open the docs folder in Files", "open_folder_in_files"),
     ("App", (COPY_FOLDER_SHORTCUT,), "Copy the docs folder path", "copy_folder_path"),

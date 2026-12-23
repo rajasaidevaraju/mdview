@@ -6,18 +6,18 @@ import re
 from uuid import uuid4
 from urllib.parse import quote
 
-from PyQt6.QtCore import (QEvent, QObject, pyqtSignal, QPointF, QRect, QRectF, QSizeF, Qt,
+from PyQt6.QtCore import (QEvent, QMimeData, QObject, pyqtSignal, QPoint, QPointF, QRect, QRectF, QSizeF, Qt,
                           QTimer, QUrl)
 from PyQt6.QtGui import (QBrush, QColor, QDesktopServices, QFontMetricsF, QIcon, QImage, QKeySequence, QPainter,
                          QPainterPath, QPen, QTextBlockFormat, QTextCursor, QTextDocument,
-                         QTextFormat, QTextImageFormat, QTextListFormat,
+                         QTextDocumentFragment, QTextFormat, QTextImageFormat, QTextListFormat,
                          QTextTable)
 from PyQt6.QtWidgets import QApplication, QTextBrowser, QToolTip
 
 from .code_blocks import (CODE_PADDING, CODE_RADIUS, block_text, find_code_blocks,
                           line_text, pad_code_blocks, parse_assignment)
 from .context_menu import ContextMenu
-from .fonts import MONO_FALLBACK, mono_family
+from .fonts import DOCUMENT_POINT_SIZE, MONO_FALLBACK, mono_family
 from .icons import svg_icon
 from .paths import MEDIA_DIR
 from .render import convert_markdown, preview_worker
@@ -54,14 +54,27 @@ SPINNER_RADIUS = 9
 HOVER_FILL_ALPHA = 48
 HOVER_RADIUS = 5
 
+# Inline code sits on a rounded chip, painted for the same reason; this is
+# how far it reaches past the text, sideways and up and down
+CHIP_PADDING = (2, 1)
+CHIP_RADIUS = 5
+# The bar beside a quote: its width, and its distance left of the text
+QUOTE_BAR, QUOTE_GAP = 3, 16
+
+# A table's columns are rounded to whole pixels, which can leave it this much
+# wider than the page: not worth a scroll bar
+STRAY_WIDTH = 6
+
 # Qt's rich text ignores border-radius, so table corners are painted over
 TABLE_RADIUS = 8
 TABLE_BORDER = 2
 
 # Qt's rich text ignores the body's padding, max-width and auto margins, so
 # the reading column is made from viewport margins: at least GUTTER on each
-# side, and no wider than COLUMN_WIDTH (scaled with the zoom) in a wide window
+# side, and no wider than COLUMN_WIDTH (scaled with the text) in a wide window
 COLUMN_WIDTH = 900
+# The text size COLUMN_WIDTH and diagrams' natural sizes are meant for
+SCALE_POINTS = 10
 GUTTER = 40
 # The space above the first line and below the last
 DOCUMENT_MARGIN = 24
@@ -78,6 +91,11 @@ BULLET_STYLES = (QTextListFormat.Style.ListDisc, QTextListFormat.Style.ListCircl
 # (gap between bullet and text, diameter) as fractions of the font's height
 BULLET_GAP = 0.6
 BULLET_SIZE = 0.3
+# Where a list whose bullets are painted here keeps its own style. Qt is told
+# the list has none: a transparent bullet still shows when it is selected, as
+# Qt then draws it in the selection's text colour.
+PAINTED_BULLET = QTextFormat.Property.UserProperty.value + 40
+NO_LIST_STYLE = 0
 
 
 # The copy button in a hovered code block's top-right corner
@@ -119,6 +137,43 @@ def stored_zoom(settings, path):
         return 0.0
 
 
+# The default size that saved zooms are counted from; absent before documents
+# had a default of their own and started at the interface's 10 points
+ZOOM_BASE_KEY = "document_zoom_base"
+OLD_ZOOM_BASE = 10
+
+
+def migrate_zooms(settings):
+    """Recount saved zooms from today's default size, so that documents
+    zoomed under an older one keep the size they were left at."""
+    base = settings.value(ZOOM_BASE_KEY, OLD_ZOOM_BASE, type=float)
+    if base == DOCUMENT_POINT_SIZE:
+        return
+    settings.beginGroup("document_zoom")
+    for key in settings.childKeys():
+        try:
+            offset = settings.value(key, 0, type=float)
+        except (TypeError, ValueError):
+            offset = 0
+        moved = base + offset - DOCUMENT_POINT_SIZE
+        if offset and moved:
+            settings.setValue(key, moved)
+        else:
+            settings.remove(key)
+    settings.endGroup()
+    settings.setValue(ZOOM_BASE_KEY, DOCUMENT_POINT_SIZE)
+
+
+def carry_zoom(settings, old_path, new_path):
+    """Keep a document's zoom when its file moves."""
+    old_key, new_key = zoom_key(old_path), zoom_key(new_path)
+    if settings.contains(old_key):
+        settings.setValue(new_key, settings.value(old_key))
+        settings.remove(old_key)
+    else:
+        settings.remove(new_key)
+
+
 class _RenderCompletion(QObject):
     # The future keeps this emitter alive even if its browser is closed.
     finished = pyqtSignal(object)
@@ -137,7 +192,11 @@ class MarkdownBrowser(QTextBrowser):
         super().__init__()
         self.file_path = file_path
         self._settings = settings
-        self._base_points = None
+        font = self.font()
+        font.setPointSizeF(DOCUMENT_POINT_SIZE)
+        self.setFont(font)
+        # Whether the font shows the document's zoom yet
+        self._zoom_applied = False
         self._zoom_path = None
         self._wheel_zoom = WheelZoom(self, self._zoom_steps)
         self.rendered = False
@@ -179,6 +238,9 @@ class MarkdownBrowser(QTextBrowser):
         self._load_timer.setSingleShot(True)
         self._load_timer.setInterval(0)
         self._load_timer.timeout.connect(self._check_loading)
+        # Called with (path, fragment) for a link to another document; True
+        # if the app showed it, else it opens outside
+        self.open_document = None
         self._press_pos = None
         self._hover_frag = None
         self.code_hover_color = "#007acc"
@@ -195,6 +257,7 @@ class MarkdownBrowser(QTextBrowser):
         self._code_blocks = []
         self._code_rects = None
         self._hover_code = None
+        self._over_button = False
         self._button_press = None
         self._copied_code = None
         self._copied_timer = QTimer(self)
@@ -202,6 +265,8 @@ class MarkdownBrowser(QTextBrowser):
         self._copied_timer.setInterval(COPIED_MS)
         self._copied_timer.timeout.connect(self._end_copied)
         self.code_colors = None
+        self.chip_color = None
+        self.horizontalScrollBar().rangeChanged.connect(self._hide_stray_scroll)
         self.document().setDocumentMargin(DOCUMENT_MARGIN)
         # (key, rects) for the last span measured: the hovered chip is
         # measured on every mouse move and every paint
@@ -225,8 +290,12 @@ class MarkdownBrowser(QTextBrowser):
                 self.scrollToAnchor(url.fragment())
                 return
             if self.file_path:
-                url = QUrl.fromLocalFile(os.path.normpath(os.path.join(
-                    os.path.dirname(self.file_path), url.path())))
+                path = os.path.normpath(os.path.join(
+                    os.path.dirname(self.file_path), url.path()))
+                if (self.open_document is not None
+                        and self.open_document(path, url.fragment())):
+                    return
+                url = QUrl.fromLocalFile(path)
         QDesktopServices.openUrl(url)
 
     def loadResource(self, resource_type, url):
@@ -331,8 +400,7 @@ class MarkdownBrowser(QTextBrowser):
     def _restore_zoom(self):
         if self._settings is None:
             return
-        if self._base_points is None:
-            self._base_points = self.font().pointSizeF()
+        self._zoom_applied = True
         if not self.file_path and self._zoom_path is None:
             return
         self._zoom_path = self.file_path
@@ -340,7 +408,7 @@ class MarkdownBrowser(QTextBrowser):
 
     def _apply_zoom(self, offset):
         current = self.font()
-        points = clamp_points(self._base_points + offset)
+        points = clamp_points(DOCUMENT_POINT_SIZE + offset)
         if points != current.pointSizeF():
             current.setPointSizeF(points)
             self.setFont(current)
@@ -351,19 +419,18 @@ class MarkdownBrowser(QTextBrowser):
 
     def zoom_offset(self):
         """Points above (or below) the default size, shared with the editor."""
-        if self._base_points is None:
+        if not self._zoom_applied:
             return stored_zoom(self._settings, self.file_path)
-        return self.font().pointSizeF() - self._base_points
+        return self.font().pointSizeF() - DOCUMENT_POINT_SIZE
 
     def set_zoom_offset(self, offset):
-        if self._base_points is None:
-            self._base_points = self.font().pointSizeF()
+        self._zoom_applied = True
         self._apply_zoom(offset)
         self.remember_zoom()
 
     def remember_zoom(self):
-        if self.file_path and self._settings is not None and self._base_points is not None:
-            offset = self.font().pointSizeF() - self._base_points
+        if self.file_path and self._settings is not None and self._zoom_applied:
+            offset = self.zoom_offset()
             key = zoom_key(self.file_path)
             if offset:
                 self._settings.setValue(key, offset)
@@ -413,6 +480,10 @@ class MarkdownBrowser(QTextBrowser):
         self._code_blocks = find_code_blocks(self.document())
         pad_code_blocks(self.document(), self._code_blocks)
         self._color_list_markers()
+        # Qt lays a page out in steps, and these edits interrupt it: on a page
+        # already showing, the text after the last edit would never be laid
+        # out, and so not drawn. This has Qt start over on the whole page.
+        self.document().markContentsDirty(0, self.document().characterCount())
         if placeholders:
             from .mermaid import load_diagram, worker
             document = self.document()
@@ -518,8 +589,7 @@ class MarkdownBrowser(QTextBrowser):
                    - block.indent() * document.indentWidth())
 
     def _zoom(self):
-        return (self.font().pointSizeF() / self._base_points
-                if self._base_points else 1.0)
+        return self.font().pointSizeF() / SCALE_POINTS
 
     def _diagram_fit(self, placed):
         """The zoom, in device pixels, to first draw a diagram at, from its
@@ -676,6 +746,10 @@ class MarkdownBrowser(QTextBrowser):
             pos = event.position().toPoint()
             self._set_hover_code(self.code_block_at(pos))
             on_button = self.copy_button_at(pos) is not None
+            if on_button != self._over_button:
+                # The button is lit while the pointer is on it
+                self._over_button = on_button
+                viewport.update()
             target = None if on_button else self._copy_target_at(pos)
             self._set_code_highlight(target[0] if target else None)
             self._show_copy_hint(target, event.globalPosition().toPoint())
@@ -729,9 +803,17 @@ class MarkdownBrowser(QTextBrowser):
 
     # --- Code blocks ---
 
-    def apply_code_colors(self, border, icon):
-        """The outline of code blocks' boxes, and the copy button's icon colour."""
+    def _hide_stray_scroll(self, _minimum, maximum):
+        stray = 0 < maximum <= STRAY_WIDTH
+        self.setHorizontalScrollBarPolicy(
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOff if stray
+            else Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+
+    def apply_code_colors(self, border, icon, chip=None):
+        """The outline of code blocks' boxes, the copy button's icon colour,
+        and the chip behind inline code."""
         self.code_colors = (QColor(border), QColor(icon))
+        self.chip_color = QColor(chip) if chip else None
         viewport = self.viewport()
         if viewport is not None:
             viewport.update()
@@ -854,6 +936,94 @@ class MarkdownBrowser(QTextBrowser):
             painter.setPen(QPen(border, 1) if border is not None else Qt.PenStyle.NoPen)
             painter.drawRoundedRect(rect.adjusted(0.5, 0.5, -0.5, -0.5), CODE_RADIUS, CODE_RADIUS)
 
+    def _visible_blocks(self):
+        """The text blocks on screen, without walking the whole document."""
+        cursor = self.cursorForPosition(QPoint(0, 0))
+        table = cursor.currentTable()
+        if table is not None:
+            # Cells of a row are side by side: start from its first one
+            row = table.cellAt(cursor).row()
+            cursor = table.cellAt(row, 0).firstCursorPosition()
+        layout = self.document().documentLayout()
+        bottom = self.verticalScrollBar().value() + self.viewport().height()
+        block = cursor.block()
+        while block.isValid():
+            if layout.blockBoundingRect(block).top() > bottom:
+                cursor = QTextCursor(block)
+                table = cursor.currentTable()
+                # Past the bottom in one cell, the next may still be in view
+                if (table is None or table.cellAt(cursor).firstCursorPosition().block() == block):
+                    return
+            yield block
+            block = block.next()
+
+    def inline_code_rects(self):
+        """The chip behind each piece of inline code on screen, one per line
+        it wraps over, in viewport coordinates."""
+        offset = self._scroll_offset()
+        document_layout = self.document().documentLayout()
+        pad_x, pad_y = CHIP_PADDING
+        rects = []
+        for block in self._visible_blocks():
+            it = block.begin()
+            while not it.atEnd():
+                fragment = it.fragment()
+                it += 1
+                fmt = fragment.charFormat()
+                if not self._is_inline_code(fmt):
+                    continue
+                start = fragment.position() - block.position()
+                end = start + fragment.length()
+                metrics = QFontMetricsF(fmt.font())
+                origin = document_layout.blockBoundingRect(block).topLeft() + offset
+                layout = block.layout()
+                for number in range(layout.lineCount()):
+                    line = layout.lineAt(number)
+                    first = max(start, line.textStart())
+                    last = min(end, line.textStart() + line.textLength())
+                    if first >= last:
+                        continue
+                    left, right = line.cursorToX(first)[0], line.cursorToX(last)[0]
+                    top = line.y() + line.ascent() - metrics.ascent()
+                    rects.append(QRectF(left, top, right - left, metrics.height())
+                                 .translated(origin).adjusted(-pad_x, -pad_y, pad_x, pad_y))
+        return rects
+
+    def quote_bars(self):
+        """The bar beside each quote on screen, in viewport coordinates."""
+        offset = self._scroll_offset()
+        layout = self.document().documentLayout()
+        bars = []
+        previous = None
+        for block in self._visible_blocks():
+            fmt = block.blockFormat()
+            # The nearly clear background markdown_css gives a quote
+            if (fmt.background().style() == Qt.BrushStyle.NoBrush
+                    or fmt.background().color().alpha() > 10):
+                continue
+            rect = layout.blockBoundingRect(block).translated(offset)
+            left = rect.left() + fmt.leftMargin() - QUOTE_GAP
+            bar = QRectF(left, rect.top(), QUOTE_BAR, rect.height())
+            # One bar for the whole quote, over the gaps between paragraphs
+            if bars and previous == block.blockNumber() - 1 and bars[-1].left() == left:
+                bars[-1] = bars[-1].united(bar)
+            else:
+                bars.append(bar)
+            previous = block.blockNumber()
+        return bars
+
+    def _paint_quote_bars(self, painter):
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(self.marker_color or QColor(self.code_hover_color))
+        for bar in self.quote_bars():
+            painter.drawRoundedRect(bar, QUOTE_BAR / 2, QUOTE_BAR / 2)
+
+    def _paint_chips(self, painter):
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(self.chip_color)
+        for rect in self.inline_code_rects():
+            painter.drawRoundedRect(rect, CHIP_RADIUS, CHIP_RADIUS)
+
     def _paint_copy_button(self, painter):
         index = self._copied_code if self._copied_code is not None else self._hover_code
         if index is None or index >= len(self._code_blocks):
@@ -881,32 +1051,65 @@ class MarkdownBrowser(QTextBrowser):
 
     def apply_marker_color(self, color, bullet=None):
         """The accent (diagram spinners) and the colour list bullets and
-        numbers are drawn in, which defaults to the accent."""
+        numbers are drawn in, which defaults to the accent.
+
+        Numbers take it when the page is next set: a theme change renders
+        every page again, so colouring the outgoing one would be wasted."""
         self.marker_color = QColor(color)
         self.bullet_color = QColor(bullet or color)
-        self._color_list_markers()
 
     def _color_list_markers(self):
         # Qt draws a list item's bullet or number in the block's char format,
         # which the item's text does not use: colouring it tints the marker
         # alone. CSS can't reach it, as there is no ::marker in Qt rich text.
-        # Bullets are hidden this way and painted by _paint_bullets.
+        # Bullets are taken away from Qt and painted by _paint_bullets.
         if self.bullet_color is None:
             return
         brush = QBrush(self.bullet_color)
-        hidden = QBrush(Qt.GlobalColor.transparent)
         cursor = QTextCursor(self.document())
         cursor.beginEditBlock()
         block = self.document().begin()
         while block.isValid():
-            if block.textList() is not None:
-                fmt = block.charFormat()
-                bullet = block.textList().format().style() in BULLET_STYLES
-                fmt.setForeground(hidden if bullet else brush)
-                cursor.setPosition(block.position())
-                cursor.setBlockCharFormat(fmt)
+            text_list = block.textList()
+            if text_list is not None:
+                list_format = text_list.format()
+                if list_format.style() in BULLET_STYLES:
+                    list_format.setProperty(PAINTED_BULLET, list_format.style().value)
+                    list_format.setProperty(QTextFormat.Property.ListStyle.value, NO_LIST_STYLE)
+                    text_list.setFormat(list_format)
+                elif not list_format.hasProperty(PAINTED_BULLET):
+                    fmt = block.charFormat()
+                    fmt.setForeground(brush)
+                    cursor.setPosition(block.position())
+                    cursor.setBlockCharFormat(fmt)
             block = block.next()
         cursor.endEditBlock()
+
+    def createMimeDataFromSelection(self):
+        """Copied lists get back the bullets _color_list_markers took away."""
+        mime = super().createMimeDataFromSelection()
+        document = QTextDocument()
+        QTextCursor(document).insertFragment(self.textCursor().selection())
+        restored = False
+        block = document.begin()
+        while block.isValid():
+            text_list = block.textList()
+            if text_list is not None and text_list.format().hasProperty(PAINTED_BULLET):
+                fmt = text_list.format()
+                fmt.setStyle(QTextListFormat.Style(fmt.intProperty(PAINTED_BULLET)))
+                fmt.clearProperty(PAINTED_BULLET)
+                text_list.setFormat(fmt)
+                restored = True
+            block = block.next()
+        if not restored:
+            return mime
+        # A new one: Qt's fills itself in when first read, over anything set
+        whole = QTextDocumentFragment(document)
+        copied = QMimeData()
+        copied.setText(mime.text())
+        copied.setHtml(whole.toHtml())
+        copied.setData("text/markdown", whole.toMarkdown().encode())
+        return copied
 
     def apply_table_colors(self, background, border):
         """The page colour and outline the rounded table corners are drawn in."""
@@ -923,12 +1126,10 @@ class MarkdownBrowser(QTextBrowser):
             viewport.update()
 
     def _update_column(self):
-        zoom = (self.font().pointSizeF() / self._base_points
-                if self._base_points else 1.0)
         # The whole widget's width, so the column doesn't shift when the
         # scroll bar comes and goes
         room = self.contentsRect().width()
-        side = max(GUTTER, (room - COLUMN_WIDTH * zoom) / 2)
+        side = max(GUTTER, (room - COLUMN_WIDTH * self._zoom()) / 2)
         side = max(0, round(side - self.document().documentMargin()))
         margins = self.viewportMargins()
         if margins.left() != side or margins.right() != side:
@@ -1020,7 +1221,7 @@ class MarkdownBrowser(QTextBrowser):
             while block.isValid():
                 text_list = block.textList()
                 layout = block.layout()
-                if (text_list is not None and text_list.format().style() in BULLET_STYLES
+                if (text_list is not None and text_list.format().hasProperty(PAINTED_BULLET)
                         and layout is not None and layout.lineCount()):
                     line = layout.lineAt(0)
                     # The text's own font, so the bullet scales with zoom
@@ -1032,7 +1233,8 @@ class MarkdownBrowser(QTextBrowser):
                     middle = (layout.position().y() + line.y() + line.ascent()
                               - metrics.xHeight() / 2)
                     centre = QPointF(left - height * BULLET_GAP - size / 2, middle)
-                    bullets.append((text_list.format().style(), centre, size))
+                    style = QTextListFormat.Style(text_list.format().intProperty(PAINTED_BULLET))
+                    bullets.append((style, centre, size))
                 block = block.next()
             self._bullets = bullets
         return self._bullets
@@ -1232,11 +1434,14 @@ class MarkdownBrowser(QTextBrowser):
 
     def paintEvent(self, event):
         viewport = self.viewport()
-        if viewport is not None and self._code_blocks:
+        if viewport is not None and (self._code_blocks or self.chip_color is not None):
             # Under the text: Qt draws the page with no background of its own
             painter = QPainter(viewport)
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
             self._paint_code_boxes(painter)
+            if self.chip_color is not None:
+                self._paint_chips(painter)
+                self._paint_quote_bars(painter)
             painter.end()
         super().paintEvent(event)
         if viewport is None:
@@ -1321,24 +1526,38 @@ class MarkdownBrowser(QTextBrowser):
         target = self._assignment_target_at(pos)
         if target is not None:
             return target
-        target = self._fragment_target_at(pos)
-        # cursorForPosition snaps to the nearest character, so the blank rest
-        # of a line resolves to the code at its end: only a pointer actually
-        # over the drawn text counts
-        if target is None or not any(
-                rect.contains(pos)
-                for rect in self._span_rects(target[0].position(),
-                                             target[0].length(), padding=1)):
-            return None
-        return target
-
-    def _fragment_target_at(self, pos):
+        # The cursor falls between two characters, and either may be the one
+        # under the pointer. It also snaps to the nearest character, so the
+        # blank rest of a line resolves to the code at its end: only a
+        # pointer actually over the drawn text counts
         cursor = self.cursorForPosition(pos)
-        block = cursor.block()
+        for position in (cursor.position(), cursor.position() - 1):
+            target = self._fragment_target_at(cursor.block(), position)
+            if target is not None and any(
+                    rect.contains(pos)
+                    for rect in self._span_rects(target[0].position(),
+                                                 target[0].length(), padding=1)):
+                return target
+        return None
+
+    @staticmethod
+    def _is_inline_code(fmt):
+        """Inline code is monospace with a (nearly clear) background of its
+        own; fenced code has the letter-spacing marker set on `pre code` in
+        markdown_css instead."""
+        if (fmt.background().style() == Qt.BrushStyle.NoBrush
+                or fmt.hasProperty(QTextFormat.Property.FontLetterSpacing)):
+            return False
+        families = [str(f).lower() for f in (fmt.fontFamilies() or [])]
+        code_fonts = (mono_family().lower(), MONO_FALLBACK)
+        return any(f in code_fonts or 'mono' in f for f in families)
+
+    def _fragment_target_at(self, block, position):
+        """What the text fragment holding the character at `position` copies."""
         it = block.begin()
         while not it.atEnd():
             frag = it.fragment()
-            if frag.contains(cursor.position()) or frag.contains(cursor.position() - 1):
+            if frag.contains(position):
                 fmt = frag.charFormat()
                 # Fenced code carries the letter-spacing marker set on
                 # `pre code` in markdown_css — only inline code should copy
@@ -1349,13 +1568,7 @@ class MarkdownBrowser(QTextBrowser):
                     if href.startswith(COPY_SCHEME):
                         return frag, href[len(COPY_SCHEME):]
                     return None  # an ordinary link: let it navigate
-                # Inline code is monospace with a char-level background;
-                # fenced code blocks carry their background on the block,
-                # so they don't match here
-                families = [str(f).lower() for f in (fmt.fontFamilies() or [])]
-                code_fonts = (mono_family().lower(), MONO_FALLBACK)
-                is_mono = any(f in code_fonts or 'mono' in f for f in families)
-                if is_mono and fmt.background().style() != Qt.BrushStyle.NoBrush:
+                if self._is_inline_code(fmt):
                     return frag, frag.text()
                 return None
             it += 1

@@ -12,6 +12,7 @@ from PyQt6.QtWidgets import QApplication
 from PyQt6.QtCore import QPoint, Qt
 
 from mdview.browser import DIAGRAM_SOURCE, MarkdownBrowser
+from mdview.fonts import DOCUMENT_POINT_SIZE
 from mdview.mermaid import render_diagram
 from mdview.render import convert_markdown
 
@@ -169,7 +170,8 @@ class MermaidTests(unittest.TestCase):
         browser.resize(3000, 600)
         self.app.processEvents()
         fitted = browser._diagram_images[0].charFormat().toImageFormat()
-        self.assertEqual(fitted.width(), 800)  # natural size, at most
+        # Never larger than the text's own scale
+        self.assertEqual(fitted.width(), 800 * DOCUMENT_POINT_SIZE / 10)
         browser.close()
 
     def test_diagram_follows_zoom(self):
@@ -187,11 +189,13 @@ class MermaidTests(unittest.TestCase):
             def width():
                 return browser._diagram_images[0].charFormat().toImageFormat().width()
 
-            self.assertEqual(width(), 300)
+            # Diagrams grow with the text, natural size being for 10-point text
+            initial = 300 * DOCUMENT_POINT_SIZE / 10
+            self.assertEqual(width(), initial)
             browser.zoomIn(4)
-            self.assertGreater(width(), 300)
+            self.assertGreater(width(), initial)
             browser.zoomOut(4)
-            self.assertEqual(width(), 300)
+            self.assertEqual(width(), initial)
             browser.close()
 
     def test_resized_diagram_is_drawn_again_once_resizing_pauses(self):

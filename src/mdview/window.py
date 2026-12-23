@@ -1,13 +1,14 @@
 """The main window: the explorer, theming, file watching and edit mode."""
 
+import csv
+import io
 import os
 from urllib.parse import quote
 
 from PyQt6 import sip
 from PyQt6.QtCore import (QEasingCurve, QEvent, QFile, QObject, QPropertyAnimation, Qt,
-                          QSettings, QTimer, QUrl)
-from PyQt6.QtGui import QDesktopServices, QIcon
-from PyQt6.QtGui import QKeySequence, QShortcut
+                          QSettings, QSize, QTimer, QUrl)
+from PyQt6.QtGui import QDesktopServices, QGuiApplication, QIcon, QKeySequence, QShortcut
 from PyQt6.QtWidgets import (QApplication, QFileDialog, QGraphicsOpacityEffect,
                              QLabel,
                              QMainWindow, QPushButton, QSizePolicy,
@@ -17,13 +18,15 @@ from PyQt6.QtWidgets import (QApplication, QFileDialog, QGraphicsOpacityEffect,
 
 from .archive import ARCHIVE_DIRNAME, ArchiveError, ArchiveStore
 from .archive_panel import ArchiveButton, ArchiveDrawer
-from .browser import zoom_key
+from .browser import carry_zoom, migrate_zooms, zoom_key
 from .context_menu import ContextMenu, restyle_text_field_menus
 from .dialogs import (CANCEL, DISCARD, ERROR, INFO, SAVE, ask_archive, ask_save_conflict,
-                      ask_convert_to_utf8, ask_delete, ask_delete_folder, ask_folder_name,
-                      ask_rename, ask_save_changes, ask_save_name, show_message)
+                      ask_convert_to_utf8, ask_delete, ask_delete_folder,
+                      ask_delete_several, ask_folder_name, ask_rename, ask_save_changes,
+                      ask_save_name, show_message)
 from .document_tab import DocumentTab
 from .explorer import DOCUMENT, FOLDER, KIND, PAYLOAD, DocExplorer, is_within, parent_folder
+from .floating import SheetCorner
 from .icons import svg_icon
 from .paths import PROJECT_ROOT
 from .render import convert_markdown, opening_passage, warm_up
@@ -38,7 +41,7 @@ from .styles import (app_stylesheet,
                      markdown_css, tooltip_stylesheet)
 from .terminal import open_terminal
 from .textfiles import (DocumentChangedError, NotUtf8Error, convert_to_utf8, disk_version,
-                        read_text, read_versioned_text, write_atomic)
+                        in_format_of, read_text, read_versioned_text, write_atomic)
 from .theme import effective_dark_mode, theme_colors
 from .theme_picker import ThemePicker
 from .titlebar import FramelessWindow, WindowControls
@@ -50,6 +53,11 @@ from .welcome import LoadingPage, WelcomePage
 
 # Width of the explorer until it is resized
 EXPLORER_WIDTH = 240
+# The window's size until it is resized
+WINDOW_SIZE = QSize(1100, 800)
+# Rendered pages kept in memory, a few MB each and far more for a long one;
+# the documents viewed longest ago are rendered again when next shown
+MAX_VIEWS = 8
 
 
 def display_title(filename):
@@ -110,8 +118,11 @@ class MarkdownViewer(QMainWindow):
         # so a re-render (theme change, refresh) doesn't ask all over again
         self._encoding_prompted = {}
         self._arranging = False
+        # Documents with a rendered page, the one viewed last at the end
+        self._viewed = []
 
         self.settings = QSettings("Niruthi", "MdView")
+        migrate_zooms(self.settings)
         
         self.theme_mode = self.settings.value("theme_mode", "System")
         self.is_dark = effective_dark_mode(self.theme_mode)
@@ -120,7 +131,7 @@ class MarkdownViewer(QMainWindow):
         self.icon_path = os.path.join(PROJECT_ROOT, "logo.svg")
         self.update_window_title()
         self.setWindowIcon(QIcon(self.icon_path))
-        self.resize(1100, 800)
+        self.restore_window_size()
 
         # The documents, or the welcome page until a folder is chosen
         self.pages = QStackedWidget()
@@ -212,10 +223,13 @@ class MarkdownViewer(QMainWindow):
         self.explorer.new_document_requested.connect(self.new_document)
         self.explorer.new_folder_requested.connect(self.new_folder)
         self.explorer.expansion_changed.connect(self.save_expanded_folders)
+        self.explorer.is_starred = self.is_starred
         tree = self.explorer.tree
+        tree.triple_clicked.connect(self.toggle_star)
         tree.tooltip_provider = self.explorer_hover_text
         tree.move_requested.connect(self.move_item)
         tree.reorder_requested.connect(self.reorder_document)
+        tree.several_moved.connect(self.move_documents)
         tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         tree.customContextMenuRequested.connect(self.show_explorer_menu)
         for key, slot in ((Qt.Key.Key_Delete, self.delete_explorer_selection),
@@ -224,6 +238,8 @@ class MarkdownViewer(QMainWindow):
                       context=Qt.ShortcutContext.WidgetShortcut)
         # Folders seen at the last listing, relative to the docs folder
         self._folders = []
+        # Starred documents, relative to the docs folder
+        self._starred = set()
         self.restore_expanded_folders()
 
         # The drawer is a peer of the tabs rather than an overlay, so reading an
@@ -243,22 +259,26 @@ class MarkdownViewer(QMainWindow):
         # Find works on the document in front, so it sits over the documents
         # rather than across the explorer too
         documents = QWidget()
+        documents.setObjectName("documents")
+        documents.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         documents_layout = QVBoxLayout(documents)
-        documents_layout.setContentsMargins(0, 0, 0, 0)
+        # Room for the sheet's outline
+        documents_layout.setContentsMargins(1, 1, 0, 0)
         documents_layout.setSpacing(0)
         documents_layout.addWidget(self.search_bar)
         documents_layout.addWidget(self.body, 1)
+        self.sheet_corner = SheetCorner(documents)
 
         self.sidebar_split = QSplitter(Qt.Orientation.Horizontal)
         self.sidebar_split.setObjectName("sidebarSplit")
         self.sidebar_split.setChildrenCollapsible(False)
-        self.sidebar_split.setHandleWidth(1)
+        self.sidebar_split.setHandleWidth(4)
         self.sidebar_split.addWidget(self.explorer)
         self.sidebar_split.addWidget(documents)
         self.sidebar_split.setStretchFactor(0, 0)
         self.sidebar_split.setStretchFactor(1, 1)
         width = int(self.settings.value("explorer_width", EXPLORER_WIDTH))
-        self.sidebar_split.setSizes([width, max(400, 1100 - width)])
+        self.sidebar_split.setSizes([width, max(400, self.width() - width)])
         self.sidebar_split.splitterMoved.connect(self.save_explorer_width)
         self.explorer.setVisible(
             str(self.settings.value("explorer_visible", True)).lower() != "false")
@@ -316,10 +336,32 @@ class MarkdownViewer(QMainWindow):
                 AfterFirstPaint(self.loading, self.finish_loading_page)
             else:
                 self.load_docs()
+        # The "System" theme follows the desktop while the app is open
+        QGuiApplication.styleHints().colorSchemeChanged.connect(self.system_theme_changed)
         if not self.single_file:
             # Arrow keys move between documents from the start, and no
             # toolbar button wears a focus ring it was never given
             self.explorer.tree.setFocus()
+
+    # --- Window size ---
+
+    def restore_window_size(self):
+        """Open at the size of the last session, if it still fits the screen."""
+        size = self.settings.value("window_size")
+        if not isinstance(size, QSize) or not size.isValid():
+            size = WINDOW_SIZE
+        screen = QGuiApplication.primaryScreen()
+        if screen is not None:
+            size = size.boundedTo(screen.availableSize())
+        self.resize(size)
+        if str(self.settings.value("window_maximized", False)).lower() == "true":
+            self.setWindowState(Qt.WindowState.WindowMaximized)
+
+    def save_window_size(self):
+        self.settings.setValue("window_maximized", self.isMaximized())
+        normal = self.normalGeometry().size() if self.isMaximized() else self.size()
+        if normal.isValid():
+            self.settings.setValue("window_size", normal)
 
     # --- Docs folder ---
 
@@ -461,7 +503,7 @@ class MarkdownViewer(QMainWindow):
         tab = self.current_tab()
         return {
             self.explorer_btn: ("sidebar", foreground),
-            self.new_btn: ("plus", "#ffffff"),
+            self.new_btn: ("plus", self.colors['tonal_text']),
             self.edit_btn: ("view" if tab and tab.editing else "edit", foreground),
             self.save_btn: ("save", '#4ec98a' if self.is_dark else '#1a7f37'),
             self.archive_btn: ("archive", foreground),
@@ -482,6 +524,7 @@ class MarkdownViewer(QMainWindow):
     def style_theme_combo(self):
         self.theme_combo.apply_colors(self.colors, self.is_dark)
         self.window_controls.apply_colors(self.colors)
+        self.sheet_corner.apply_colors(self.colors)
 
     def apply_theme_colors(self):
         self.colors = theme_colors(self.is_dark)
@@ -492,7 +535,21 @@ class MarkdownViewer(QMainWindow):
         if app is not None:
             app.setStyleSheet(tooltip_stylesheet(self.colors, self.is_dark))
 
+    def system_theme_changed(self, *_):
+        # Once the event loop turns, when the new palette is in place too
+        QTimer.singleShot(0, self.follow_system_theme)
+
+    def follow_system_theme(self):
+        if self.theme_mode == "System" and effective_dark_mode("System") != self.is_dark:
+            self.change_theme("System")
+
     def change_theme(self, mode):
+        if effective_dark_mode(mode) == self.is_dark:
+            # Say, from System to Dark on a dark desktop: nothing looks different
+            self.theme_mode = mode
+            self.settings.setValue("theme_mode", mode)
+            self.style_theme_combo()
+            return
         # Freeze the old look on top while everything restyles underneath,
         # then crossfade once the preview has re-rendered in the new colours
         cover = self._cover_for_theme_change()
@@ -645,6 +702,8 @@ class MarkdownViewer(QMainWindow):
             # somebody else's archiving rather than a new document
             self.archive_store.load()
             self.update_archive_ui()
+            if self.archive_store.folder and os.path.isdir(self.archive_store.folder):
+                self.watcher.watch_folder(self.archive_store.folder)
             if self.single_file:
                 # Only the one file counts, whatever else lands in its folder
                 current = ({self.single_file} if os.path.isfile(self.single_file)
@@ -655,7 +714,8 @@ class MarkdownViewer(QMainWindow):
                 current = {self.abs_path(f) for f in files}
             open_files = {tab.file_path for tab in self.document_tabs()
                           if tab.file_path is not None}
-            if current != open_files or folders != self._folders:
+            if (current != open_files or folders != self._folders
+                    or self.archive_store.out_of_step()):
                 self.load_docs()
                 return
 
@@ -782,6 +842,9 @@ class MarkdownViewer(QMainWindow):
                 directories = [self.docs_path]
             elif os.path.isdir(self.docs_path):
                 directories = [self.docs_path] + [self.folder_path(f) for f in folders]
+                # Documents can be moved in and out of the archive by hand
+                if os.path.isdir(self.archive_store.folder):
+                    directories.append(self.archive_store.folder)
             else:
                 directories = []
             self.watcher.watch(directories,
@@ -907,7 +970,7 @@ class MarkdownViewer(QMainWindow):
                                 not rel and entry.name == ARCHIVE_DIRNAME):
                             continue
                         subfolders.append(entry.name)
-                    elif entry.name.endswith(".md"):
+                    elif entry.name.endswith(".md") and entry.is_file():
                         documents.append(entry.name)
             for name in sorted(subfolders, key=str.casefold):
                 sub = f"{rel}/{name}" if rel else name
@@ -948,7 +1011,9 @@ class MarkdownViewer(QMainWindow):
                            else "No .md files found in docs folder.")
         label = QLabel(text)
         label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        label.setStyleSheet(f"color: {self.colors['text_main']}; font-size: 15px;")
+        # Coloured by the window's style sheet, so it follows the theme
+        label.setObjectName("notice")
+        label.setWordWrap(True)
         return label
 
     # --- Editing ---
@@ -1088,6 +1153,32 @@ class MarkdownViewer(QMainWindow):
         if tab is not None:
             tab.zoom(-1)
 
+    def reset_zoom(self):
+        tab = self.current_tab()
+        if tab is not None:
+            tab.reset_zoom()
+
+    def open_linked(self, path, fragment):
+        """Follow a link to another of the open folder's documents, to the
+        heading `fragment` names if any. False if it isn't one of them."""
+        for tab in self.document_tabs():
+            if tab.file_path and (tab.file_path == path or self.same_file(tab.file_path, path)):
+                break
+        else:
+            return False
+        self.show_document(tab)
+        if fragment and not tab.editing:
+            self.later(tab, lambda: self.scroll_to_heading(tab, fragment))
+        return True
+
+    @staticmethod
+    def scroll_to_heading(tab, fragment):
+        if tab.browser is not None and not tab.editing:
+            tab.browser.finish_loading()
+            # Finishes the layout, so the heading has its real position
+            tab.browser.document().documentLayout().documentSize()
+            tab.browser.scrollToAnchor(fragment)
+
     def toggle_edit_mode(self):
         tab = self.current_tab()
         if tab is None:
@@ -1212,7 +1303,8 @@ class MarkdownViewer(QMainWindow):
         while True:
             try:
                 destination = path if is_new else os.path.realpath(path)
-                version = write_atomic(destination, text, expected_version=expected)
+                version = write_atomic(destination, in_format_of(destination, text),
+                                       expected_version=expected)
                 break
             except DocumentChangedError as conflict:
                 choice = ask_save_conflict(self, tab.title, conflict.version is not None)
@@ -1331,6 +1423,7 @@ class MarkdownViewer(QMainWindow):
     def refresh_explorer(self):
         if self.single_file:
             return
+        self._starred = self.saved_stars()
         documents = [(None if tab.file_path is None else self.relpath(tab.file_path), tab)
                      for tab in self.document_tabs()]
         self.explorer.populate(self._folders, documents, self.current_tab())
@@ -1374,6 +1467,46 @@ class MarkdownViewer(QMainWindow):
             saved = [saved]
         self.explorer.expanded = {f for f in saved or [] if isinstance(f, str) and f}
 
+    # --- Stars ---
+
+    def saved_stars(self):
+        """The starred documents, relative to the docs folder."""
+        if self.single_file or not self.docs_path:
+            return set()
+        return set(self.settings.value("starred/" + self.settings_key(), [], type=list))
+
+    def save_stars(self, starred):
+        self._starred = set(starred)
+        key = "starred/" + self.settings_key()
+        if starred:
+            self.settings.setValue(key, sorted(starred))
+        else:
+            self.settings.remove(key)
+
+    def is_starred(self, tab):
+        return tab.file_path is not None and self.relpath(tab.file_path) in self._starred
+
+    def toggle_star(self, tab):
+        """Star a document, or unstar it. One never saved has no file to star."""
+        if self.single_file or tab.file_path is None:
+            return
+        self.save_stars(self.saved_stars() ^ {self.relpath(tab.file_path)})
+        self.explorer.refresh_tab(tab)
+
+    def set_stars(self, tabs, starred):
+        """Star all of these documents, or unstar them all."""
+        rels = {self.relpath(tab.file_path) for tab in tabs}
+        self.save_stars(self.saved_stars() | rels if starred else self.saved_stars() - rels)
+        for tab in tabs:
+            self.explorer.refresh_tab(tab)
+
+    def follow_stars(self, old, new):
+        """Keep the stars of a file or folder moved from `old` to `new`."""
+        starred = self.saved_stars()
+        moved = {new + rel[len(old):] if is_within(rel, old) else rel for rel in starred}
+        if moved != starred:
+            self.save_stars(moved)
+
     def settings_key(self):
         """The docs folder as a settings key: QSettings treats "/" as nesting."""
         return self.docs_path.replace("\\", "/").strip("/").replace("/", "|")
@@ -1403,7 +1536,10 @@ class MarkdownViewer(QMainWindow):
         danger = self.is_dark and '#e06c75' or '#c0392b'
         kind = item.data(0, KIND) if item is not None else None
 
-        if kind == DOCUMENT:
+        several = self.explorer.selected_tabs() if kind == DOCUMENT else []
+        if several and item in tree.selectedItems():
+            self.add_several_actions(menu, several, item, muted, danger)
+        elif kind == DOCUMENT:
             self.add_document_actions(menu, item.data(0, PAYLOAD), item, muted, danger)
         else:
             folder = item.data(0, PAYLOAD) if kind == FOLDER else ""
@@ -1432,12 +1568,14 @@ class MarkdownViewer(QMainWindow):
                 collapse = menu.addAction("Collapse all folders")
                 collapse.setIcon(svg_icon("minus-square", muted, 15))
                 collapse.triggered.connect(self.explorer.collapse_all)
-        menu.addSeparator()
-        browse = menu.addAction(
-            ("Hide archived documents" if self.archive_drawer.isVisible()
-             else "Show archived documents") + f"\t{DRAWER_SHORTCUT}")
-        browse.setIcon(svg_icon("unarchive", muted, 15))
-        browse.triggered.connect(self.toggle_archive)
+        if item is None:
+            # About the whole folder, so not on a row's own menu
+            menu.addSeparator()
+            browse = menu.addAction(
+                ("Hide archived documents" if self.archive_drawer.isVisible()
+                 else "Show archived documents") + f"\t{DRAWER_SHORTCUT}")
+            browse.setIcon(svg_icon("unarchive", muted, 15))
+            browse.triggered.connect(self.toggle_archive)
         menu.exec(tree.viewport().mapToGlobal(position))
 
     def add_document_actions(self, menu, tab, item, muted, danger):
@@ -1449,6 +1587,11 @@ class MarkdownViewer(QMainWindow):
             close.setIcon(svg_icon("cancel", muted, 15))
             close.triggered.connect(lambda: self.close_tab(tab))
             return
+        starred = self.is_starred(tab)
+        star = menu.addAction(f"{'Unstar' if starred else 'Star'} “{tab.title}”\tTriple-click")
+        star.setIcon(svg_icon("star-filled" if starred else "star",
+                              self.colors['star'] if starred else muted, 15))
+        star.triggered.connect(lambda: self.toggle_star(tab))
         archive = menu.addAction(f"Archive “{tab.title}”\t{ARCHIVE_SHORTCUT}")
         archive.setIcon(svg_icon("archive", muted, 15))
         archive.triggered.connect(lambda: self.archive_tab(tab))
@@ -1461,6 +1604,37 @@ class MarkdownViewer(QMainWindow):
         delete.setIcon(svg_icon("discard", danger, 15))
         delete.triggered.connect(lambda: self.delete_tab(tab))
 
+    def add_several_actions(self, menu, tabs, item, muted, danger):
+        """What can be done to all the documents selected in the explorer."""
+        count = f"{len(tabs)} documents"
+        starred = sum(self.is_starred(tab) for tab in tabs)
+        if starred < len(tabs):
+            star = menu.addAction(f"Star {count}")
+            star.setIcon(svg_icon("star", muted, 15))
+            star.triggered.connect(lambda: self.set_stars(tabs, True))
+        if starred:
+            unstar = menu.addAction(f"Unstar {count}")
+            unstar.setIcon(svg_icon("star-filled", self.colors['star'], 15))
+            unstar.triggered.connect(lambda: self.set_stars(tabs, False))
+        archive = menu.addAction(f"Archive {count}\t{ARCHIVE_SHORTCUT}")
+        archive.setIcon(svg_icon("archive", muted, 15))
+        archive.triggered.connect(lambda: self.archive_tabs(tabs))
+        copy_paths = menu.addAction("Copy file paths")
+        copy_paths.setIcon(svg_icon("copy", muted, 15))
+        copy_paths.triggered.connect(lambda: self.copy_path(
+            self.csv_paths(tabs), item, f"{len(tabs)} file paths copied"))
+        menu.addSeparator()
+        delete = menu.addAction(f"Delete {count}…\tDel")
+        delete.setIcon(svg_icon("discard", danger, 15))
+        delete.triggered.connect(lambda: self.delete_tabs(tabs))
+
+    @staticmethod
+    def csv_paths(tabs):
+        """The documents' full paths as one CSV row, quoted where they need it."""
+        row = io.StringIO()
+        csv.writer(row, lineterminator="").writerow([tab.file_path for tab in tabs])
+        return row.getvalue()
+
     def copy_path(self, path, item, note):
         QApplication.clipboard().setText(path)
         # Just under the row the menu was opened on, so the note reads as
@@ -1471,12 +1645,16 @@ class MarkdownViewer(QMainWindow):
         show_toast(self, note, anchor, below=True)
 
     def explorer_selection(self):
-        item = self.explorer.tree.currentItem()
-        if item is None:
+        item = self.explorer.selected_item()
+        if item is None or self.explorer.selected_tabs():
             return None, None
         return item.data(0, KIND), item.data(0, PAYLOAD)
 
     def delete_explorer_selection(self):
+        several = self.explorer.selected_tabs()
+        if several:
+            self.delete_tabs(several)
+            return
         kind, payload = self.explorer_selection()
         if kind == FOLDER:
             self.delete_folder(payload)
@@ -1586,6 +1764,7 @@ class MarkdownViewer(QMainWindow):
                 tab.revert()
             self.settings.remove(zoom_key(tab.file_path))
             self._encoding_prompted.pop(tab.file_path, None)
+        self.save_stars(self.saved_stars() - {self.relpath(tab.file_path) for tab in inside})
         self.load_docs()
 
     def move_item(self, kind, payload, target, before=None):
@@ -1595,13 +1774,13 @@ class MarkdownViewer(QMainWindow):
         the docs folder, or with None to the end of the folder.
         """
         if kind == DOCUMENT:
+            if payload.file_path is None:
+                return
             source, name = payload.file_path, os.path.basename(payload.file_path)
             title = payload.title
         else:
             source, name = self.folder_path(payload), os.path.basename(payload)
             title = name
-        if source is None:
-            return
         destination = os.path.join(self.folder_path(target), name)
         if os.path.lexists(destination):
             self.message("Could not move",
@@ -1631,6 +1810,42 @@ class MarkdownViewer(QMainWindow):
         if kind == FOLDER:
             self.explorer.select_folder(new_rel)
 
+    def move_documents(self, tabs, target, before=None, placed=False):
+        """Move several documents into the folder `target` together.
+
+        `placed` puts them all, in this order, in front of the document
+        `before`, or at the end with None. Otherwise those in the folder
+        already stay where they are, and the others go to the end. One that
+        can't be moved stays, and is reported once the rest have.
+        """
+        before_rel = self.relpath(before.file_path) if before is not None else None
+        problems = []
+        for tab in tabs:
+            name = os.path.basename(tab.file_path)
+            rel = f"{target}/{name}" if target else name
+            if self.tab_folder(tab) != target:
+                where = self.where(target)
+                if os.path.lexists(self.abs_path(rel)):
+                    problems.append(f"{where[0].upper()}{where[1:]} already has a “{name}”.")
+                    continue
+                if self.archive_store.reserves(target, name):
+                    problems.append(self.archived_name_problem(name))
+                    continue
+                if not self.move_path(tab.file_path, self.abs_path(rel),
+                                      f"Could not move “{tab.title}”"):
+                    continue
+            elif not placed:
+                continue
+            self.place_document(rel, before_rel)
+        if target:
+            self.explorer.expanded.add(target)
+            self.save_expanded_folders()
+        self.load_docs()
+        self.explorer.select_tabs(tabs)
+        if problems:
+            self.message(f"Could not move {len(problems)} of {len(tabs)} documents",
+                         "\n\n".join(problems))
+
     def move_path(self, old, new, failure):
         """Rename a file or folder, carrying its open documents along.
 
@@ -1653,6 +1868,7 @@ class MarkdownViewer(QMainWindow):
             return False
         if not self.single_file:
             self.follow_document_order(self.relpath(old), self.relpath(new))
+            self.follow_stars(self.relpath(old), self.relpath(new))
 
         for tab in moving:
             old_path = tab.file_path
@@ -1666,12 +1882,7 @@ class MarkdownViewer(QMainWindow):
                     after = None
                 if after is not None and version[:-1] == after[:-1]:
                     tab.editor_version = after
-            old_key, new_key = zoom_key(old_path), zoom_key(new_path)
-            if self.settings.contains(old_key):
-                self.settings.setValue(new_key, self.settings.value(old_key))
-            else:
-                self.settings.remove(new_key)
-            self.settings.remove(old_key)
+            carry_zoom(self.settings, old_path, new_path)
             tab.file_path = new_path
             if tab.browser is not None:
                 tab.browser.file_path = new_path
@@ -1767,6 +1978,11 @@ class MarkdownViewer(QMainWindow):
         tab = self.current_tab()
         if tab is None or self.single_file:
             return
+        several = self.explorer.selected_tabs()
+        if several and not confirm and self.explorer.tree.hasFocus():
+            # The shortcut, pressed on a selection
+            self.archive_tabs(several)
+            return
         if tab.file_path is None:
             self.message(
                 "Save it first",
@@ -1792,10 +2008,31 @@ class MarkdownViewer(QMainWindow):
         except ArchiveError as e:
             self.message("Could not archive", str(e), ERROR)
             return
+        carry_zoom(self.settings, tab.file_path, self.archive_store.file_path(name))
         self.load_docs()
         if self.archive_drawer.isVisible():
             # Show what was just put away, so archiving is never a blind action
             self.archive_drawer.rebuild(select=name)
+
+    def archive_tabs(self, tabs):
+        """Archive several documents. One that can't be stays where it is."""
+        if not self.confirm_discarding_edits(tabs):
+            return
+        name, problems = None, []
+        for tab in tabs:
+            try:
+                self.archive_store.archive(self.relpath(tab.file_path))
+                name = os.path.basename(tab.file_path)
+                carry_zoom(self.settings, tab.file_path,
+                           self.archive_store.file_path(name))
+            except ArchiveError as e:
+                problems.append(str(e))
+        self.load_docs()
+        if name is not None and self.archive_drawer.isVisible():
+            self.archive_drawer.rebuild(select=name)
+        if problems:
+            self.message(f"Could not archive {len(problems)} of {len(tabs)} documents",
+                         "\n\n".join(problems), ERROR)
 
     # --- Delete ---
 
@@ -1812,6 +2049,24 @@ class MarkdownViewer(QMainWindow):
             tab.revert()
         self.trash_document(tab.file_path)
 
+    def delete_tabs(self, tabs):
+        """Move several documents' files to the trash, after asking once."""
+        if not ask_delete_several(self, [tab.title for tab in tabs], self.colors,
+                                  self.is_dark, dirty=any(tab.is_dirty() for tab in tabs)):
+            return
+        failed = []
+        for tab in tabs:
+            path = tab.file_path
+            if not self.move_to_trash(path):
+                failed.append(path)
+            elif tab.is_dirty():
+                # As in delete_tab: its edits go with the file
+                tab.revert()
+        self.load_docs()
+        if failed:
+            self.message("Could not delete", "Could not move these files to the trash:\n"
+                         + "\n".join(failed), ERROR)
+
     def delete_archived(self, name):
         """Move an archived document's file to the trash, after asking."""
         path = self.archive_store.file_path(name)
@@ -1827,26 +2082,42 @@ class MarkdownViewer(QMainWindow):
                        if remaining else None)
 
     def trash_document(self, path):
-        moved, _ = QFile.moveToTrash(path)
-        if not moved:
+        if not self.move_to_trash(path):
             self.message("Could not delete",
                          f"Could not move the file to the trash:\n{path}", ERROR)
+            return False
+        # Closes the tab, prunes the archive and refreshes the drawer
+        self.load_docs()
+        return True
+
+    def move_to_trash(self, path):
+        """Trash a document's file and forget what was kept about it. The
+        caller lists the folder again. False if it could not be moved."""
+        moved, _ = QFile.moveToTrash(path)
+        if not moved:
             return False
         name = os.path.basename(path)
         self.settings.remove(zoom_key(path))
         self._encoding_prompted.pop(path, None)
+        rel = self.relpath(path)
         if self.same_file(os.path.dirname(path), self.archive_store.folder):
+            # An archived document's star waits at the place it came from
+            origin = self.archive_store.origin(name)
+            rel = f"{origin}/{name}" if origin else name
             self.archive_store.forget(name)
-        # Closes the tab, prunes the archive and refreshes the drawer
-        self.load_docs()
+        self.save_stars(self.saved_stars() - {rel})
         return True
 
     def on_unarchived(self, relpath):
         """A document came back out of the drawer; bring it to the front."""
         if parent_folder(relpath):
             self.explorer.expanded.add(parent_folder(relpath))
-        self.load_docs()
         path = self.abs_path(relpath)
+        archived = self.archive_store.file_path(relpath)
+        # Without one, a zoom from before archiving carried it still stands
+        if self.settings.contains(zoom_key(archived)):
+            carry_zoom(self.settings, archived, path)
+        self.load_docs()
         for tab in self.document_tabs():
             if tab.file_path == path:
                 self.tabs.setCurrentWidget(tab)
@@ -1854,22 +2125,52 @@ class MarkdownViewer(QMainWindow):
 
     def closeEvent(self, event):
         if self.confirm_discarding_edits():
+            self.save_window_size()
             event.accept()
         else:
             event.ignore()
+
     def add_tab(self, title, file_path):
         # Create the tab without rendering; content is converted lazily
         # the first time the tab is shown (see render_tab)
         tab = DocumentTab(file_path, title, self.is_dark, colors=self.colors, settings=self.settings)
+        tab.open_document = self.open_linked
         tab.preview_ready.connect(self.on_preview_ready)
         tab.dirty_changed.connect(lambda: self.on_dirty_changed(tab))
         if file_path is None:
             tab.set_editing(True)
         return self.tabs.addTab(tab, title)
 
+    def release_old_views(self, tab):
+        """Note `tab` as the one viewed last, and free the pages of those
+        viewed longest ago."""
+        self._viewed = [t for t in self._viewed
+                        if t is not tab and not sip.isdeleted(t) and t.browser is not None]
+        self._viewed.append(tab)
+        for old in self._viewed[:-MAX_VIEWS]:
+            old.release_browser()
+
+    def restore_kept_scroll(self, tab, browser):
+        """Scroll a page rendered again after release_old_views to where it was."""
+        scroll, tab.kept_scroll = tab.kept_scroll, 0
+
+        def restore():
+            # Unless it has been scrolled since
+            if tab.browser is browser and not browser.verticalScrollBar().value():
+                browser.document().documentLayout().documentSize()
+                browser.verticalScrollBar().setValue(scroll)
+
+        if browser.loading:
+            browser.preview_ready.connect(restore, Qt.ConnectionType.SingleShotConnection)
+        else:
+            self.later(tab, restore)
+
     def render_tab(self, index, preserve_scroll=False):
         tab = self.tabs.widget(index)
-        if not isinstance(tab, DocumentTab) or tab.rendered or tab.editing:
+        if not isinstance(tab, DocumentTab):
+            return
+        self.release_old_views(tab)
+        if tab.rendered or tab.editing:
             return
         browser = tab.ensure_browser()
 
@@ -1909,6 +2210,8 @@ class MarkdownViewer(QMainWindow):
             browser.verticalScrollBar().setValue(scroll_pos)
         tab.rendered_source = md_content if tab.read_error is None else None
         tab.rendered = True
+        if tab.kept_scroll:
+            self.restore_kept_scroll(tab, browser)
         if tab is self.current_tab():
             self.search_bar.refresh()
 

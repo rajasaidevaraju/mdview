@@ -30,6 +30,10 @@ class DocumentTab(QWidget):
         self.read_error = None
         self.rendered_source = None
         self.browser = None
+        # Where a browser given up to save memory was scrolled to
+        self.kept_scroll = 0
+        # See MarkdownBrowser.open_document
+        self.open_document = None
         self.editor = None
         self.highlighter = None
         self.colors = colors if colors is not None else theme_colors(is_dark)
@@ -48,9 +52,24 @@ class DocumentTab(QWidget):
             self.browser.preview_ready.connect(self.preview_ready)
             self.browser.verticalScrollBar().setCursor(Qt.CursorShape.PointingHandCursor)
             self.browser.horizontalScrollBar().setCursor(Qt.CursorShape.PointingHandCursor)
+            self.browser.open_document = self.open_document
             self.stack.addWidget(self.browser)
+            if not self.editing:
+                self.stack.setCurrentWidget(self.browser)
             self._style_browser()
         return self.browser
+
+    def release_browser(self):
+        """Give up the rendered page, to be rendered again when next shown."""
+        if self.browser is None or self.editing:
+            return
+        browser, self.browser = self.browser, None
+        self.kept_scroll = browser.verticalScrollBar().value()
+        self.rendered = False
+        self.rendered_source = None
+        self.stack.removeWidget(browser)
+        browser.hide()
+        browser.deleteLater()
 
     def ensure_editor(self):
         if self.editor is None:
@@ -76,7 +95,8 @@ class DocumentTab(QWidget):
         self.browser.apply_hover_colors(self.colors['accent'])
         self.browser.apply_marker_color(self.colors['accent'], self.colors['text_muted'])
         self.browser.apply_heading_colors(self.colors['table_border'], self.colors['table_border'])
-        self.browser.apply_code_colors(self.colors['pre_border'], self.colors['text_muted'])
+        self.browser.apply_code_colors(self.colors['pre_border'], self.colors['text_muted'],
+                                       self.colors['inline_code_bg'])
         self.browser.apply_table_colors(self.colors['html_bg'], table_border_color(self.is_dark))
         self.browser.setStyleSheet(
             f"QTextBrowser {{ background-color: {self.colors['html_bg']}; border: none; }}")
@@ -171,6 +191,12 @@ class DocumentTab(QWidget):
             self.editor.zoom_by(steps)
         else:
             self.ensure_browser().zoomIn(steps)
+
+    def reset_zoom(self):
+        if self.editing:
+            self.editor.zoom_by(-self.editor.zoom_offset())
+        else:
+            self.ensure_browser().set_zoom_offset(0)
 
     def _editor_zoomed(self):
         offset = self.editor.zoom_offset()

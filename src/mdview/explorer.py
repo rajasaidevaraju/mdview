@@ -8,10 +8,10 @@ them, says which one was picked, and turns a drag into a move request.
 
 import os
 
-from PyQt6.QtCore import (QEvent, QMimeData, QPoint, QRect, QRectF, QSize, Qt, QTimer,
-                          pyqtSignal)
+from PyQt6.QtCore import (QElapsedTimer, QEvent, QItemSelection, QItemSelectionModel, QMimeData,
+                          QModelIndex, QPoint, QRect, QRectF, QSize, Qt, QTimer, pyqtSignal)
 from PyQt6.QtGui import QColor, QDrag, QFont, QFontMetrics, QIcon, QPainter, QPen, QPixmap
-from PyQt6.QtWidgets import (QAbstractItemView, QFrame, QHBoxLayout, QLabel,
+from PyQt6.QtWidgets import (QAbstractItemView, QApplication, QFrame, QHBoxLayout, QLabel,
                              QStyle, QStyledItemDelegate, QToolButton, QToolTip,
                              QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
@@ -21,6 +21,8 @@ from .icons import svg_icon, svg_pixmap
 KIND = Qt.ItemDataRole.UserRole
 PAYLOAD = Qt.ItemDataRole.UserRole + 1
 PARENT = Qt.ItemDataRole.UserRole + 2
+# Whether a document is starred
+STARRED = Qt.ItemDataRole.UserRole + 3
 
 FOLDER = "folder"
 DOCUMENT = "document"
@@ -30,7 +32,11 @@ ICON_SIZE = 15
 ROW_HEIGHT = 28
 ROW_PAD = 8
 ICON_GAP = 8
-ROW_RADIUS = 6
+ROW_RADIUS = 7
+# The star at the right of a starred document's row
+STAR_SIZE = 13
+# The accent mark at the left of the selected row
+MARK_WIDTH, MARK_HEIGHT = 3, 14
 # How long a drag rests on a closed folder before it opens
 AUTO_EXPAND_MS = 550
 # What a drag inside the explorer carries: nothing but a marker, as the row
@@ -46,6 +52,53 @@ def parent_folder(relpath):
 def is_within(relpath, folder):
     """Whether `relpath` is `folder` itself or somewhere inside it."""
     return relpath == folder or relpath.startswith(folder + "/")
+
+
+def extends(event):
+    """Whether Ctrl or Shift is held, which add rows to the selection."""
+    return bool(event.modifiers()
+                & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier))
+
+
+def shown_row(item):
+    """`item`, or the outermost closed folder it is hidden in."""
+    parent = item.parent()
+    while parent is not None:
+        if not parent.isExpanded():
+            item = parent
+        parent = parent.parent()
+    return item
+
+
+class RowSelection(QItemSelectionModel):
+    """Any one row can be selected, but only saved documents together.
+
+    What is done to several rows at once is done to files, so a folder or a
+    never-saved document caught in a range would be highlighted for nothing.
+    """
+
+    @staticmethod
+    def groups(index):
+        return (index.data(KIND) == DOCUMENT
+                and index.data(PAYLOAD).file_path is not None)
+
+    def select(self, selection, command):
+        if isinstance(selection, QModelIndex):
+            selection = (QItemSelection(selection, selection) if selection.isValid()
+                         else QItemSelection())
+        flag = QItemSelectionModel.SelectionFlag
+        if command & (flag.Select | flag.Toggle):
+            indexes = selection.indexes()
+            if not (command & flag.Clear and len(indexes) == 1):
+                selection = QItemSelection()
+                for index in indexes:
+                    if self.groups(index):
+                        selection.select(index, index)
+                if not command & flag.Clear and not selection.isEmpty():
+                    for index in self.selectedIndexes():
+                        if not self.groups(index):
+                            super().select(QItemSelection(index, index), flag.Deselect)
+        super().select(selection, command)
 
 
 class RowDelegate(QStyledItemDelegate):
@@ -80,6 +133,12 @@ class RowDelegate(QStyledItemDelegate):
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(QColor(fill))
             painter.drawRoundedRect(QRectF(rect), ROW_RADIUS, ROW_RADIUS)
+        if selected:
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(colors.get('accent', '#0078d4')))
+            painter.drawRoundedRect(
+                QRectF(rect.left() + 1, rect.center().y() + 0.5 - MARK_HEIGHT / 2,
+                       MARK_WIDTH, MARK_HEIGHT), MARK_WIDTH / 2, MARK_WIDTH / 2)
         icon = index.data(Qt.ItemDataRole.DecorationRole)
         x = rect.left() + ROW_PAD
         if isinstance(icon, QIcon):
@@ -96,7 +155,14 @@ class RowDelegate(QStyledItemDelegate):
         painter.setFont(font)
         painter.setPen(QColor(colors.get('list_selected_text' if selected else 'text_main',
                                          '#cccccc')))
-        text_rect = QRect(x, rect.top(), rect.right() - ROW_PAD - x, rect.height())
+        right = rect.right() - ROW_PAD
+        if index.data(STARRED):
+            star = svg_pixmap("star-filled", colors.get('star', '#e2b93d'), STAR_SIZE,
+                              self.tree.devicePixelRatioF())
+            right -= STAR_SIZE
+            painter.drawPixmap(right, rect.top() + (rect.height() - STAR_SIZE) // 2, star)
+            right -= ICON_GAP
+        text_rect = QRect(x, rect.top(), right - x, rect.height())
         text = QFontMetrics(font).elidedText(index.data() or "",
                                              Qt.TextElideMode.ElideRight, text_rect.width())
         painter.drawText(text_rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
@@ -117,6 +183,13 @@ class ExplorerTree(QTreeWidget):
     # (document's tab, target folder, tab it goes in front of or None for
     # the end): a document dropped between two others
     reorder_requested = pyqtSignal(object, str, object)
+    # (documents' tabs, target folder, tab they go in front of or None for the
+    # end, whether they were dropped between rows): several dragged together
+    several_moved = pyqtSignal(list, str, object, bool)
+    # A document's row was clicked three times in a row: its tab
+    triple_clicked = pyqtSignal(object)
+    # A click left no row selected
+    emptied = pyqtSignal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -130,7 +203,12 @@ class ExplorerTree(QTreeWidget):
         self.setMouseTracking(True)
         self.setUniformRowHeights(True)
         self.setExpandsOnDoubleClick(False)
-        self.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        rows = RowSelection(self.model(), self)
+        self.setSelectionModel(rows)
+        # Qt wires this signal up to the selection model it made itself only
+        rows.currentChanged.connect(lambda current, previous: self.currentItemChanged.emit(
+            self.itemFromIndex(current), self.itemFromIndex(previous)))
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setTextElideMode(Qt.TextElideMode.ElideRight)
         self.setDragEnabled(True)
@@ -154,9 +232,67 @@ class ExplorerTree(QTreeWidget):
         # or None with _drop_shown for the top of the docs folder. With
         # _drop_line, (left, y) of a line between documents instead.
         self._dragging = None
+        # Every row being dragged, if there are several; _dragging is the one
+        # under the pointer
+        self._dragging_several = []
         self._drop_item = None
         self._drop_shown = False
         self._drop_line = None
+        # The document double-clicked last, and the time since: Qt has no
+        # event for a third click, only another press
+        self._double_clicked = None
+        self._since_double = QElapsedTimer()
+        # True while a click or key that extends the selection is handled
+        self.extending = False
+
+    def selected_documents(self):
+        """The documents' rows selected, top to bottom, if there are several.
+
+        Those in a folder closed since are left out: nothing should happen to
+        a document that can't be seen to be selected."""
+        items = [item for item in self.selectedItems()
+                 if item.data(0, KIND) == DOCUMENT and shown_row(item) is item]
+        if len(items) < 2:
+            return []
+        return sorted(items, key=lambda item: self.visualItemRect(item).top())
+
+    # --- Triple click ---
+
+    def document_at(self, pos):
+        item = self.itemAt(pos)
+        if item is None or item.data(0, KIND) != DOCUMENT:
+            return None
+        return item.data(0, PAYLOAD)
+
+    def mouseDoubleClickEvent(self, event):
+        self.extending = extends(event)
+        super().mouseDoubleClickEvent(event)
+        self.extending = False
+        if event.button() == Qt.MouseButton.LeftButton and not extends(event):
+            self._double_clicked = self.document_at(event.position().toPoint())
+            self._since_double.start()
+
+    def mousePressEvent(self, event):
+        self.extending = extends(event)
+        super().mousePressEvent(event)
+        self.extending = False
+        tab, self._double_clicked = self._double_clicked, None
+        if (tab is not None and event.button() == Qt.MouseButton.LeftButton
+                and self._since_double.elapsed() <= QApplication.doubleClickInterval()
+                and self.document_at(event.position().toPoint()) is tab):
+            self.triple_clicked.emit(tab)
+
+    def keyPressEvent(self, event):
+        self.extending = extends(event)
+        super().keyPressEvent(event)
+        self.extending = False
+
+    def mouseReleaseEvent(self, event):
+        self.extending = extends(event)
+        super().mouseReleaseEvent(event)
+        self.extending = False
+        if event.button() == Qt.MouseButton.LeftButton and not self.selectedItems():
+            self.emptied.emit()
 
     # --- Drag and drop ---
 
@@ -195,6 +331,10 @@ class ExplorerTree(QTreeWidget):
     def can_drop(self, item, target, before=None, line=None):
         if item is None:
             return False
+        if self._dragging_several:
+            # Onto a folder, one of them has to come from somewhere else
+            return line is not None or any(
+                row.data(0, PARENT) != target for row in self._dragging_several)
         kind, payload = item.data(0, KIND), item.data(0, PAYLOAD)
         if kind == FOLDER:
             # Not where it is already, nor into itself or anything inside it
@@ -219,21 +359,24 @@ class ExplorerTree(QTreeWidget):
         item = self.currentItem()
         if item is None or not item.flags() & Qt.ItemFlag.ItemIsDragEnabled:
             return
+        several = self.selected_documents()
         drag = QDrag(self)
         # Not Qt's mimeData(): that serializes every role of the row, the
         # document's tab object included, which it cannot save
         mime = QMimeData()
         mime.setData(DRAG_MIME, b"")
         drag.setMimeData(mime)
-        drag.setPixmap(self.drag_card(item))
+        drag.setPixmap(self.drag_card(item, len(several)))
         # The pointer sits in the card's transparent margin, so the card
         # trails below and right of it
         drag.setHotSpot(QPoint(0, 0))
         self._dragging = item
+        self._dragging_several = several
         try:
             drag.exec(Qt.DropAction.MoveAction, Qt.DropAction.MoveAction)
         finally:
             self._dragging = None
+            self._dragging_several = []
             self.rest_on(None)
             self.show_drop(False)
 
@@ -254,12 +397,14 @@ class ExplorerTree(QTreeWidget):
         if item is not None and self._dragging is not None:
             item.setExpanded(True)
 
-    def drag_card(self, item):
-        """A floating chip with the dragged row's icon and name."""
+    def drag_card(self, item, count=0):
+        """A floating chip with the dragged row's icon and name, or how many
+        documents are dragged together."""
         colors = self.colors or {}
         ratio = self.devicePixelRatioF()
         metrics = QFontMetrics(self.font())
-        text = metrics.elidedText(item.text(0).removesuffix(" •"),
+        name = f"{count} documents" if count else item.text(0).removesuffix(" •")
+        text = metrics.elidedText(name,
                                   Qt.TextElideMode.ElideRight, 220)
         pad_x, gap = 10, 7
         width = pad_x * 2 + ICON_SIZE + gap + metrics.horizontalAdvance(text)
@@ -325,7 +470,15 @@ class ExplorerTree(QTreeWidget):
         kind, payload = item.data(0, KIND), item.data(0, PAYLOAD)
         event.acceptProposedAction()
         # The move rebuilds the tree, so it waits until the drag has returned
-        if line is not None:
+        if self._dragging_several:
+            rows = self._dragging_several
+            while before is not None and before in rows:
+                before = self.next_document(before)
+            tabs = [row.data(0, PAYLOAD) for row in rows]
+            before_tab = before.data(0, PAYLOAD) if before is not None else None
+            QTimer.singleShot(0, lambda: self.several_moved.emit(
+                tabs, target, before_tab, line is not None))
+        elif line is not None:
             before_tab = before.data(0, PAYLOAD) if before is not None else None
             QTimer.singleShot(0, lambda: self.reorder_requested.emit(payload, target, before_tab))
         else:
@@ -416,7 +569,11 @@ class DocExplorer(QFrame):
         self.expanded = set()
         self._folder_items = {}
         self._doc_items = {}
+        # The document last selected, and its folder then
+        self._shown = (None, None)
         self._quiet = False
+        # tab -> whether it is starred, asked as its row is brought up to date
+        self.is_starred = lambda tab: False
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -453,6 +610,7 @@ class DocExplorer(QFrame):
         self.tree = ExplorerTree()
         self.tree.currentItemChanged.connect(self._current_changed)
         self.tree.itemClicked.connect(self._clicked)
+        self.tree.emptied.connect(self._select_shown)
         self.tree.itemExpanded.connect(lambda item: self._expansion(item, True))
         self.tree.itemCollapsed.connect(lambda item: self._expansion(item, False))
         layout.addWidget(self.tree, 1)
@@ -502,6 +660,10 @@ class DocExplorer(QFrame):
         `documents` is (relative path or None, DocumentTab) in the order they
         are listed: never-saved documents, with None, go at the top.
         """
+        scroll = self.tree.verticalScrollBar().value()
+        picked = [item.data(0, PAYLOAD) for item in self.tree.selectedItems()]
+        last = self.tree.currentItem()
+        last = last.data(0, PAYLOAD) if last is not None else None
         self._quiet = True
         try:
             self.tree.clear()
@@ -541,11 +703,22 @@ class DocExplorer(QFrame):
                 self._folder_icon(item)
         finally:
             self._quiet = False
-        if current is not None:
+        item = self._doc_items.get(id(current)) if current is not None else None
+        if item is None:
+            return
+        if self._shown[0] is not current or self._shown[1] != item.data(0, PARENT):
             self.select_tab(current)
+            return
+        # The same document as before the refresh: leave the tree as it was,
+        # with a folder closed over it still closed and the list where it was
+        # scrolled to
+        self._select_item(shown_row(item))
+        if len(picked) > 1:
+            self.select_tabs(picked, last)
+        self.tree.verticalScrollBar().setValue(scroll)
 
     def refresh_tab(self, tab):
-        """Bring a document's row up to date: its name and unsaved marker."""
+        """Bring a document's row up to date: its name, unsaved marker and star."""
         item = self._doc_items.get(id(tab))
         if item is None:
             return
@@ -553,6 +726,7 @@ class DocExplorer(QFrame):
         font = item.font(0)
         font.setItalic(tab.file_path is None)
         item.setFont(0, font)
+        item.setData(0, STARRED, self.is_starred(tab))
         self._doc_icon(item)
 
     def _icon(self, name, color, selected_color):
@@ -583,20 +757,59 @@ class DocExplorer(QFrame):
     def select_tab(self, tab):
         """Show `tab` as the current document, opening the folders above it."""
         item = self._doc_items.get(id(tab)) if tab is not None else None
+        self._shown = (tab, item.data(0, PARENT)) if item is not None else (None, None)
         parent = item.parent() if item is not None else None
         while parent is not None:
             parent.setExpanded(True)
             parent = parent.parent()
+        self._select_item(item)
+
+    def _select_item(self, item):
+        """Select a row without announcing it as the user's pick."""
         self._quiet = True
         try:
             if item is None:
                 self.tree.setCurrentItem(None)
                 self.tree.clearSelection()
             else:
-                self.tree.setCurrentItem(item)
+                # Said outright: left to itself, Qt extends the selection when
+                # Shift is held, as it is for some of the shortcuts
+                self.tree.setCurrentItem(
+                    item, 0, QItemSelectionModel.SelectionFlag.ClearAndSelect)
                 self.tree.scrollToItem(item)
         finally:
             self._quiet = False
+
+    def select_tabs(self, tabs, last=None):
+        """Select several documents, `last` being the row the keys move from."""
+        items = [self._doc_items[id(tab)] for tab in tabs if id(tab) in self._doc_items]
+        if not items:
+            return
+        self._quiet = True
+        try:
+            self.tree.clearSelection()
+            for item in items:
+                item.setSelected(True)
+            current = self._doc_items.get(id(last), items[-1])
+            self.tree.setCurrentItem(current, 0, QItemSelectionModel.SelectionFlag.NoUpdate)
+        finally:
+            self._quiet = False
+
+    def _select_shown(self):
+        """Back to the open document's row, once nothing else is selected."""
+        item = self._doc_items.get(id(self._shown[0]))
+        if item is not None:
+            self._select_item(shown_row(item))
+
+    def selected_item(self):
+        """The one row picked. The current row can be another one, after a
+        Ctrl+click took it out of the selection."""
+        items = self.tree.selectedItems()
+        return items[0] if len(items) == 1 else self.tree.currentItem()
+
+    def selected_tabs(self):
+        """The documents selected, top to bottom, if there are several."""
+        return [item.data(0, PAYLOAD) for item in self.tree.selected_documents()]
 
     def item_for_tab(self, tab):
         return self._doc_items.get(id(tab))
@@ -606,7 +819,7 @@ class DocExplorer(QFrame):
 
     def current_folder(self):
         """Where something new goes: the picked folder, or the picked document's."""
-        item = self.tree.currentItem()
+        item = self.selected_item()
         if item is None:
             return ""
         if item.data(0, KIND) == FOLDER:
@@ -616,12 +829,7 @@ class DocExplorer(QFrame):
     def select_folder(self, rel):
         item = self._folder_items.get(rel)
         if item is not None:
-            self._quiet = True
-            try:
-                self.tree.setCurrentItem(item)
-                self.tree.scrollToItem(item)
-            finally:
-                self._quiet = False
+            self._select_item(item)
 
     def collapse_all(self):
         self.tree.collapseAll()
@@ -629,12 +837,20 @@ class DocExplorer(QFrame):
     def _current_changed(self, item, _previous):
         if self._quiet or item is None or item.data(0, KIND) != DOCUMENT:
             return
+        if self.tree.extending or len(self.tree.selectedItems()) > 1:
+            # Picking several leaves the open document open
+            return
         self.activated.emit(item.data(0, PAYLOAD))
 
     def _clicked(self, item, _column):
+        if self.tree.extending:
+            return
         # A folder opens or closes on a single click, as in a code editor
         if item.data(0, KIND) == FOLDER:
             item.setExpanded(not item.isExpanded())
+        else:
+            # It may be the current row already, picked but not opened
+            self.activated.emit(item.data(0, PAYLOAD))
 
     def _expansion(self, item, expanded):
         if item.data(0, KIND) != FOLDER:

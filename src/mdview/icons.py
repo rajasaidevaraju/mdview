@@ -7,8 +7,8 @@ both themes.
 
 from functools import lru_cache
 
-from PyQt6.QtCore import QByteArray, QSize, Qt
-from PyQt6.QtGui import QIcon, QPainter, QPixmap
+from PyQt6.QtCore import QByteArray, QRectF, QSize, Qt
+from PyQt6.QtGui import QGuiApplication, QIcon, QPainter, QPixmap
 from PyQt6.QtSvg import QSvgRenderer
 
 _STROKE = ('xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
@@ -47,6 +47,8 @@ ICONS = {
     "chevron-right": f'<svg {_STROKE}><polyline points="9 18 15 12 9 6"/></svg>',
     "search": f'<svg {_STROKE}><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>',
     "file": f'<svg {_STROKE}><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>',
+    "star": f'<svg {_STROKE}><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>',
+    "star-filled": f'<svg {_STROKE}><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>'.replace('fill="none"', 'fill="currentColor"'),
     "inbox": f'<svg {_STROKE}><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>',
     # Lucide (ISC): collapse all
     "chevrons-down-up": f'<svg {_STROKE}><path d="m7 20 5-5 5 5"/><path d="m7 4 5 5 5-5"/></svg>',
@@ -71,11 +73,19 @@ def svg_pixmap(name, color, size=18, ratio=1.0):
     pixmap.setDevicePixelRatio(ratio)
     pixmap.fill(Qt.GlobalColor.transparent)
     painter = QPainter(pixmap)
-    renderer.render(painter)
+    # In the painter's own units: left to itself the renderer fills the
+    # pixmap's device pixels, which the painter scales up once more
+    renderer.render(painter, QRectF(0, 0, size, size))
     painter.end()
     return pixmap
 
 
-@lru_cache(maxsize=256)
 def svg_icon(name, color, size=18):
-    return QIcon(svg_pixmap(name, color, size))
+    # Drawn for the sharpest screen: a 1x picture is blurry on a scaled one
+    app = QGuiApplication.instance()
+    return _svg_icon(name, color, size, app.devicePixelRatio() if app else 1.0)
+
+
+@lru_cache(maxsize=256)
+def _svg_icon(name, color, size, ratio):
+    return QIcon(svg_pixmap(name, color, size, ratio))

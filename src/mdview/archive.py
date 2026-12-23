@@ -211,6 +211,21 @@ class ArchiveStore:
         except OSError:
             pass
 
+    def out_of_step(self):
+        """Whether archive/ holds other documents than the list says.
+
+        Old-style entries don't count: their files are not in there yet.
+        """
+        if not self.docs_path:
+            return False
+        try:
+            on_disk = {f for f in os.listdir(self.folder) if f.endswith(".md")}
+        except FileNotFoundError:
+            on_disk = set()
+        except OSError:
+            return False
+        return on_disk != {e["file"] for e in self._entries if not e["legacy"]}
+
     def prune(self):
         """Bring the list in line with the archive folder.
 

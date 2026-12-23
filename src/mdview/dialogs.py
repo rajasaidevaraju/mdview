@@ -19,6 +19,7 @@ from PyQt6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QLineEdit,
 from .floating import SHADOW, paint_shadow, window_theme
 from .fonts import mono_stack
 from .icons import svg_pixmap
+from .styles import font_rule
 
 SAVE = "save"
 DISCARD = "discard"
@@ -51,6 +52,7 @@ def card_stylesheet(colors, is_dark):
     danger_hover = '#d9534f' if is_dark else '#a93226'
     accent_hover = '#086bb6' if is_dark else colors['accent_hover']
     return f"""
+        {font_rule()}
         QDialog {{ background: transparent; }}
         QLabel {{ color: {colors['text_main']}; background: transparent; }}
         QLabel#cardTitle {{
@@ -325,6 +327,21 @@ def ask_delete(parent, title, file_path, colors, is_dark, dirty=False):
     # Enter should never be the key that deletes
     return _confirm(parent, colors, is_dark, "discard", danger_color(is_dark),
                     f"Delete “{title}”?", body, "Move to Trash", DANGER,
+                    safe_default=True)
+
+
+def ask_delete_several(parent, titles, colors, is_dark, dirty=False):
+    """Returns True if all these documents should be moved to the trash."""
+    shown = titles if len(titles) <= 6 else titles[:5]
+    names = [f"“{html.escape(title)}”" for title in shown]
+    if len(shown) < len(titles):
+        names.append(f"{len(titles) - len(shown)} more")
+    body = (f"{', '.join(names[:-1])} and {names[-1]} move to the trash, "
+            "where you can restore them.")
+    if dirty:
+        body += " Unsaved changes in them are lost."
+    return _confirm(parent, colors, is_dark, "discard", danger_color(is_dark),
+                    f"Delete {len(titles)} documents?", body, "Move to Trash", DANGER,
                     safe_default=True)
 
 
