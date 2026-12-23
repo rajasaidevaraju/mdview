@@ -1,13 +1,14 @@
 #!/bin/bash
-# Add MdView to the desktop's app menu, pointing at wherever this folder is.
+# Add MdView to the desktop's app menu, pointing at wherever the project is.
 #
 # A .desktop file needs absolute paths, so it is generated from
 # MdView.desktop.in rather than shipped ready-made. Run it again if you move
-# the folder.
+# the project.
 
 set -euo pipefail
 
-DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
+# The project folder, one above this script's
+DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )/.." && pwd )"
 TARGET_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
 TARGET="$TARGET_DIR/MdView.desktop"
 
@@ -18,7 +19,7 @@ fi
 
 mkdir -p "$TARGET_DIR"
 # One pass over the template, so a folder name can't be substituted twice
-"$DIR/venv/bin/python3" -I - "$DIR" "$DIR/MdView.desktop.in" "$TARGET" <<'PY'
+"$DIR/venv/bin/python3" -I - "$DIR" "$DIR/linux/MdView.desktop.in" "$TARGET" <<'PY'
 import re, sys
 folder, template, target = sys.argv[1:]
 # Inside Exec's quotes, \ " ` and $ are backslash-escaped; then every

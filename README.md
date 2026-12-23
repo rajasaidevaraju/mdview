@@ -27,17 +27,12 @@ A premium, theme-aware Markdown viewer built with Python and PyQt6. Designed for
 
 ## 🚀 Installation & Setup
 
-### 1. Environment Setup
-```bash
-# Create and activate virtual environment
-python3 -m venv venv
-source venv/bin/activate
+MdView needs Python 3.10 or newer. Clone the project, then follow the steps for your system from the project folder. If you move the folder later, run the installer again.
 
-# Install dependencies
-pip install -r requirements.txt
-```
+- **Linux**: [linux/README.md](linux/README.md)
+- **Windows**: [windows/README.md](windows/README.md)
 
-### Mermaid diagrams
+## 📊 Mermaid diagrams
 
 Fenced `mermaid` blocks render as diagrams in the preview:
 
@@ -52,21 +47,12 @@ current theme's colours and the bundled Inter font, and are cached as PNGs by
 source and theme. If a diagram fails, the preview shows its source and the error.
 Right-click a diagram to copy it as an image or copy its Mermaid source.
 
-### 2. Ubuntu Desktop Integration
-To add MdView to your app menu, run this from the project folder (after step 1):
-
-```bash
-./install-desktop.sh
-```
-
-It writes `~/.local/share/applications/MdView.desktop` from the `MdView.desktop.in` template, filled in with wherever you cloned the project. Run it again if you move the folder.
-
 ## 🛠️ Usage
-Run the application from the root directory:
+Open MdView from your app menu, or run it from the project folder:
+
 ```bash
-python src/main.py
+./linux/run.sh        # Linux
+windows\run.bat       # Windows
 ```
-Or use the provided script:
-```bash
-./run.sh
-```
+
+Give it a folder or Markdown files to open those instead, such as `./linux/run.sh docs`.
