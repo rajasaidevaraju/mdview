@@ -54,10 +54,11 @@ ICONS = {
     "chevrons-down-up": f'<svg {_STROKE}><path d="m7 20 5-5 5 5"/><path d="m7 4 5 5 5-5"/></svg>',
     "external-link": f'<svg {_STROKE}><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>',
     "repeat": f'<svg {_STROKE}><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>',
-    # Window controls, drawn thin like a title bar's
-    "window-minimize": '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><line x1="6" y1="12" x2="18" y2="12"/></svg>',
-    "window-maximize": '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="6.5" y="6.5" width="11" height="11" rx="1"/></svg>',
-    "window-restore": '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="6.5" y="9" width="8.5" height="8.5" rx="1"/><path d="M9 9V7.5a1 1 0 0 1 1-1h6.5a1 1 0 0 1 1 1V14a1 1 0 0 1-1 1H15"/></svg>',
+    # Window controls, in the other icons' strokes. Their lines run through the
+    # middle of pixels at 16px, or they would come out blurred and faint
+    "window-minimize": f'<svg {_STROKE}><line x1="5.25" y1="12.75" x2="18.75" y2="12.75"/></svg>',
+    "window-maximize": f'<svg {_STROKE}><rect x="5.25" y="5.25" width="13.5" height="13.5" rx="2"/></svg>',
+    "window-restore": f'<svg {_STROKE}><rect x="5.25" y="8.25" width="10.5" height="10.5" rx="2"/><path d="M8.25 5.25h8.5a2 2 0 0 1 2 2v8.5"/></svg>',
     "unarchive": f'<svg {_STROKE}><polyline points="21 8 21 21 3 21 3 8"/><rect x="1" y="3" width="22" height="5"/><polyline points="9 16 12 13 15 16"/><line x1="12" y1="13" x2="12" y2="18"/></svg>',
 }
 
