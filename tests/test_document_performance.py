@@ -218,7 +218,12 @@ class DocumentPerformanceTests(unittest.TestCase):
         target.write_text("original")
         link = self.folder / "a.md"
         link.unlink()
-        link.symlink_to(target)
+        try:
+            link.symlink_to(target)
+        except OSError:
+            if os.name != "nt":
+                raise
+            self.skipTest("Windows allows links only to administrators and developers")
         self.window.toggle_edit_mode()
         tab = self.window.current_tab()
         tab.editor.insertPlainText("local ")

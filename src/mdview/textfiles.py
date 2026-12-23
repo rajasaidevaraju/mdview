@@ -81,6 +81,10 @@ class NotUtf8Error(ValueError):
 
 
 def file_version(stat):
+    if WINDOWS:
+        # The last time differs there between an open file and its path, which
+        # would make every document look changed since it was read
+        return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, 0
     return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
 
 

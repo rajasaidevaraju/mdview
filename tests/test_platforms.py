@@ -59,6 +59,17 @@ class PlatformTests(unittest.TestCase):
         self.assertEqual(read_versioned_text(path), ("again", version))
         self.assertEqual(os.listdir(self.folder), ["a.md"])
 
+    def test_an_older_file_is_unchanged_since_it_was_read(self):
+        path = self.folder / "a.md"
+        path.write_text("first")
+        time.sleep(0.05)
+        path.write_text("other")
+        os.utime(path, (1_700_000_000, 1_700_000_000))
+        text, version = read_versioned_text(str(path))
+        self.assertEqual(version, disk_version(str(path)))
+        write_atomic(str(path), text + "!", expected_version=version)
+        self.assertEqual(path.read_text(), "other!")
+
     def test_a_read_only_file_is_left_alone(self):
         path = self.folder / "a.md"
         path.write_text("kept")

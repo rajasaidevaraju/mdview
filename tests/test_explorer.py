@@ -481,7 +481,7 @@ class ExplorerTests(unittest.TestCase):
         (self.folder / "x, y.md").write_text("x")
         window.load_docs()
         self.assertEqual(window.csv_paths([tabs[0], self.tab("x, y.md")]),
-                         f'{self.folder}/A.md,"{self.folder}/x, y.md"')
+                         f'{self.folder / "A.md"},"{self.folder / "x, y.md"}"')
 
         with patch("mdview.window.ask_delete_several", return_value=False):
             window.delete_tabs(tabs)
