@@ -18,7 +18,7 @@ from mdview.render import convert_markdown
 
 
 def preview(source, dark=False):
-    return convert_markdown(source, "", "", "", dark)
+    return convert_markdown(source, "", "", dark)
 
 
 def diagram_svg(width, height, fill="red"):
@@ -160,7 +160,7 @@ class MermaidTests(unittest.TestCase):
         browser.resize(800, 600)
         browser.show()
         with patch("mdview.mermaid.worker.submit", return_value=loaded(800, 200)):
-            browser.setHtml(convert_markdown("```mermaid\ngraph LR\n```", css, "", ""))
+            browser.setHtml(convert_markdown("```mermaid\ngraph LR\n```", css, ""))
         self.app.processEvents()
         self.assertEqual(browser.horizontalScrollBar().maximum(), 0)
         shrunk = browser._diagram_images[0].charFormat().toImageFormat()

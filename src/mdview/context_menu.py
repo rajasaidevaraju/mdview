@@ -16,8 +16,9 @@ from .floating import SHADOW, paint_shadow, window_theme
 RADIUS = 8
 # Space between the longest label and the shortcut column
 SHORTCUT_GAP = 32
+SHORTCUT_PIXELS = 12
 # The rows' right padding in the style sheet
-ITEM_RIGHT_PADDING = 14
+ITEM_RIGHT_PADDING = 16
 # A mnemonic marker: "&" before a letter, or the first of "&&"
 MNEMONIC = re.compile(r"&(&?)")
 
@@ -98,7 +99,10 @@ class ContextMenu(QMenu):
         if not self._shortcuts:
             return
         painter = QPainter(self)
-        painter.setFont(self.font())
+        font = self.font()
+        # Shortcuts are a hint, a size under the labels
+        font.setPixelSize(SHORTCUT_PIXELS)
+        painter.setFont(font)
         normal = QColor(self.colors['popup_shortcut'])
         disabled = QColor(self.colors['text_disabled'])
         for action, shortcut in self._shortcuts.items():

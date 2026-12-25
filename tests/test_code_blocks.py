@@ -18,7 +18,7 @@ from mdview.theme import theme_colors
 
 
 def render(source):
-    return convert_markdown(source, "", "#000", "#000")
+    return convert_markdown(source, "", "#000")
 
 
 class CodeBlockTests(unittest.TestCase):
@@ -74,7 +74,7 @@ class PreviewTests(unittest.TestCase):
         browser.resize(700, 500)
         browser.show()
         browser.setHtml(convert_markdown(source, markdown_css(colors, False),
-                                         colors['table_row_even'], colors['code_text']))
+                                         colors['code_text']))
         QApplication.processEvents()
         return browser
 

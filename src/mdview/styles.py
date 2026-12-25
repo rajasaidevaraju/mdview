@@ -260,9 +260,27 @@ def app_stylesheet(colors, is_dark):
         }}
         #explorerTitle {{
             color: {colors['text_main']};
-            font-size: 13px;
+            font-size: 14px;
             font-weight: 600;
             background: transparent;
+        }}
+        #explorerFilter {{
+            background-color: {colors['bg_tab_pane']};
+            color: {colors['text_main']};
+            border: 1px solid {colors['border']};
+            border-radius: 8px;
+            padding: 0px 6px;
+            /* As tall and as large in type as a row, or more */
+            min-height: 32px;
+            font-size: 14px;
+        }}
+        #explorerFilter:focus {{
+            border-color: {colors['accent']};
+        }}
+        #explorerNoMatch {{
+            color: {colors['text_muted']};
+            font-size: 13px;
+            padding: 6px 16px;
         }}
         QToolButton#explorerButton {{
             border: none;
@@ -282,7 +300,8 @@ def app_stylesheet(colors, is_dark):
             color: {colors['text_main']};
             border: none;
             outline: none;
-            font-size: 13px;
+            /* A step above the toolbar: Inter runs small, and this is read */
+            font-size: 14px;
             padding: 0px 8px 8px 8px;
             show-decoration-selected: 0;
         }}
@@ -318,16 +337,16 @@ def app_stylesheet(colors, is_dark):
             border: 1px solid {colors['popup_border']};
             border-radius: 8px;
             color: {colors['text_main']};
-            padding: 5px;
-            font-size: 13px;
+            padding: 6px;
+            font-size: 14px;
         }}
         /* Transparent room for the shadow ContextMenu paints */
         QMenu#contextMenu {{
             margin: {SHADOW}px;
         }}
         QMenu::item {{
-            padding: 6px 14px 6px 10px;
-            border-radius: 5px;
+            padding: 7px 16px 7px 10px;
+            border-radius: 6px;
             min-height: 18px;
         }}
         QMenu::icon {{
@@ -492,7 +511,7 @@ def code_text_color(is_dark):
 
 def table_border_color(is_dark):
     """The tables' outline, shared with the rounded corners the browser paints."""
-    return theme_colors(is_dark)['table_border']
+    return theme_colors(is_dark)['table_outline']
 
 
 def markdown_css(colors, is_dark):
@@ -572,27 +591,27 @@ def markdown_css(colors, is_dark):
         h5, h6 {{ font-size: 1em; color: {colors['text_muted']}; }}
 
         table {{ 
-            border-collapse: collapse; 
             width: 100%; 
             margin: 30px 0; 
-            border: 2px solid {table_border_color(is_dark)};
-            background-color: {colors['html_bg']};
+            /* A table border would give every cell one too: the browser
+               paints the outline instead */
+            border: none;
         }}
+        /* No cell borders: Qt can only draw all four sides, so the browser
+           paints the lines between columns and rows itself */
         th, td {{ 
-            padding: 12px 15px; 
+            padding: 14px 16px; 
             text-align: left; 
+            vertical-align: middle;
             color: {colors['html_text']};
-            border: 1px solid {colors['table_border']};
+            background-color: {colors['table_body_bg']};
         }}
         th {{ 
             background-color: {colors['table_header_bg']}; 
             color: {colors['table_header_text']}; 
             font-weight: 700; 
-            text-transform: uppercase; 
-            font-size: 0.85em; 
+            font-size: 0.95em; 
         }}
-        /* Alternating row shading is applied to the cells themselves in
-           render.shade_table_rows — Qt's rich text has no :nth-child */
         a {{ color: {colors['accent']}; text-decoration: none; font-weight: 500; }}
         a:hover {{ text-decoration: underline; color: {colors['accent_hover']}; }}
         blockquote {{ 

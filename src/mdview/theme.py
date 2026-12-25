@@ -32,7 +32,10 @@ def theme_colors(is_dark):
             'inline_code_bg': '#2c2d30',
             'code_bg': '#2b2b2b', 'pre_bg': '#181818', 'pre_border': '#2b2b2b',
             'blockquote_bg': '#222222', 'blockquote_border': '#616161',
-            'table_row_even': '#232323', 'table_header_bg': '#252526',
+            'table_header_bg': '#252526',
+            # A table is one raised panel: column rules, no lines between rows
+            'table_body_bg': '#2b2b2b', 'table_outline': '#454545',
+            'table_row_line': '#2b2b2b',
             # A quiet main button: a wash of the accent under accent text
             'tonal_bg': '#17324a', 'tonal_hover': '#1c3e5c', 'tonal_text': '#8cc8ff',
             'btn_bg': '#313131', 'btn_hover': '#3c3c3c',
@@ -68,7 +71,9 @@ def theme_colors(is_dark):
             'inline_code_bg': '#eff0f3',
             'code_bg': '#f0f0f0', 'pre_bg': '#f8f8f8', 'pre_border': '#e5e5e5',
             'blockquote_bg': '#f8f8f8', 'blockquote_border': '#cecece',
-            'table_row_even': '#f8f8f8', 'table_header_bg': '#f2f2f2',
+            'table_header_bg': '#f2f2f2',
+            'table_body_bg': '#ffffff', 'table_outline': '#d0d0d0',
+            'table_row_line': '#e5e5e5',
             'tonal_bg': '#dcebf8', 'tonal_hover': '#cbe1f4', 'tonal_text': '#004a8f',
             'btn_bg': '#e5e5e5', 'btn_hover': '#cccccc',
             'text_disabled': '#a0a0a0',

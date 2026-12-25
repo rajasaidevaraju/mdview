@@ -2,9 +2,10 @@
 
 import sys
 
-from PyQt6.QtCore import QEvent, QPoint, QSize, Qt, pyqtSignal
+from PyQt6.QtCore import QEvent, QPoint, QRectF, QSize, Qt, pyqtSignal
+from PyQt6.QtGui import QColor, QPainter
 from PyQt6.QtWidgets import (QApplication, QComboBox, QHBoxLayout, QLabel,
-                             QListView, QSizePolicy)
+                             QListView, QSizePolicy, QStyle, QStyledItemDelegate)
 
 from .icons import svg_icon, svg_pixmap
 
@@ -14,6 +15,37 @@ THEME_ICONS = {"System": "monitor", "Light": "sun", "Dark": "moon"}
 ICON_SIZE = 16
 # Space between the button and the list below it
 POPUP_GAP = 4
+ROW_HEIGHT = 40
+
+
+class ThemeRow(QStyledItemDelegate):
+    """A row of the open list: its icon centred on a rounded tile, filled
+    for the theme in use. A style sheet can't tell that row from a hovered
+    one."""
+
+    def __init__(self, picker):
+        super().__init__(picker)
+        self.picker = picker
+
+    def sizeHint(self, option, index):
+        return QSize(ICON_SIZE + 22, ROW_HEIGHT)
+
+    def paint(self, painter, option, index):
+        colors = self.picker.colors or {}
+        chosen = index.row() == self.picker.currentIndex()
+        pointed = bool(option.state & (QStyle.StateFlag.State_Selected
+                                       | QStyle.StateFlag.State_MouseOver))
+        rect = QRectF(option.rect).adjusted(0, 3, 0, -3)
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        if chosen or pointed:
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(colors.get('tonal_bg' if chosen else 'btn_hover', '#3c3c3c')))
+            painter.drawRoundedRect(rect, 6, 6)
+        icon = index.data(Qt.ItemDataRole.DecorationRole)
+        if icon is not None:
+            icon.paint(painter, option.rect, Qt.AlignmentFlag.AlignCenter)
+        painter.restore()
 
 
 class ThemePicker(QComboBox):
@@ -25,6 +57,7 @@ class ThemePicker(QComboBox):
 
     def __init__(self, mode):
         super().__init__()
+        self.colors = None
         self.setObjectName("themePicker")
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
@@ -32,6 +65,8 @@ class ThemePicker(QComboBox):
         # ignore the style sheet's padding and rounding
         self.setView(QListView())
         self.view().setCursor(Qt.CursorShape.PointingHandCursor)
+        self.view().setMouseTracking(True)
+        self.setItemDelegate(ThemeRow(self))
         for name in THEME_ICONS:
             self.addItem("", name)
             self.setItemData(self.count() - 1, name, Qt.ItemDataRole.ToolTipRole)
@@ -75,9 +110,10 @@ class ThemePicker(QComboBox):
 
     def apply_colors(self, colors, is_dark):
         """Icons in the palette's colours, the theme in use in the accent."""
+        self.colors = colors
         muted = colors['text_muted']
         for i in range(self.count()):
-            color = colors['accent_hover'] if i == self.currentIndex() else muted
+            color = colors['tonal_text'] if i == self.currentIndex() else muted
             self.setItemIcon(i, svg_icon(THEME_ICONS[self.itemData(i)], color, ICON_SIZE))
         self.arrow.setPixmap(svg_pixmap("chevron-down", muted, 12, self.devicePixelRatioF()))
 

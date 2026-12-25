@@ -17,6 +17,7 @@ OPEN_FOLDER_SHORTCUT = "Ctrl+Shift+O"
 DRAWER_SHORTCUT = "Ctrl+Shift+B"
 EXPLORER_SHORTCUT = "Ctrl+B"
 EXPLORER_FOCUS_SHORTCUT = "Ctrl+Shift+E"
+FILTER_SHORTCUT = "Ctrl+Shift+F"
 RENAME_SHORTCUT = "Ctrl+R"
 TAB_NUMBER_KEYS = "Ctrl+1–9"
 SHORTCUTS_SHORTCUT = "Ctrl+/"
@@ -36,6 +37,7 @@ SHORTCUTS = [
 
     ("Explorer", (EXPLORER_SHORTCUT,), "Show or hide the explorer", "toggle_explorer"),
     ("Explorer", (EXPLORER_FOCUS_SHORTCUT,), "Go to the explorer", "focus_explorer"),
+    ("Explorer", (FILTER_SHORTCUT,), "Filter files and folders", "filter_explorer"),
     ("Explorer", ("F2",), "Rename the selected file or folder (in the explorer)", None),
     ("Explorer", ("Del",), "Delete the selected file or folder (in the explorer)", None),
     ("Explorer", ("Ctrl+Click", "Shift+Click"), "Select several documents (in the explorer)", None),
@@ -165,7 +167,12 @@ class ShortcutsDialog(CardDialog):
             caps = QHBoxLayout()
             caps.setSpacing(6)
             caps.addStretch()
-            for sequence in keys:
+            for index, sequence in enumerate(keys):
+                # Two sets of keys are a choice; say so
+                if index == 1 and len(keys) == 2:
+                    either = QLabel("or")
+                    either.setStyleSheet(f"color: {muted}; font-size: 11px;")
+                    caps.addWidget(either)
                 caps.addLayout(_keycaps(sequence, colors))
             grid.addLayout(caps, row, 1)
             row += 1

@@ -26,7 +26,7 @@ class RerenderTests(unittest.TestCase):
     def check(self, source):
         colors = theme_colors(True)
         html = convert_markdown(source, markdown_css(colors, True),
-                                colors['table_row_even'], colors['code_text'], True)
+                                colors['code_text'], True)
         browser = MarkdownBrowser()
         self.addCleanup(browser.deleteLater)
         browser.apply_marker_color(colors['accent'], colors['text_muted'])

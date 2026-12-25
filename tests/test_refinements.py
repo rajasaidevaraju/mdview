@@ -209,7 +209,7 @@ class PageLookTests(unittest.TestCase):
         browser.apply_code_colors("#111111", "#222222", "#ff0000")
         browser.resize(width, 500)
         browser.show()
-        browser.setHtml(convert_markdown(markdown, markdown_css(colors, True), "#000000", "#ffffff"))
+        browser.setHtml(convert_markdown(markdown, markdown_css(colors, True), "#ffffff"))
         browser.document().documentLayout().documentSize()
         self.app.processEvents()
         return browser
@@ -329,6 +329,28 @@ class HighlighterTests(unittest.TestCase):
             inside.append(block.userState() > 0)
             block = block.next()
         self.assertEqual(inside, [True] * 4 + [False] * 2 + [True] * 2 + [False] * 3)
+
+
+class TableTests(unittest.TestCase):
+    def test_rows_under_the_pointer_are_found_below_the_header(self):
+        QApplication.instance() or QApplication([])
+        colors = theme_colors(True)
+        browser = MarkdownBrowser()
+        self.addCleanup(browser.close)
+        browser.resize(900, 600)
+        browser.setHtml(convert_markdown("| A | B |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |\n",
+                                         markdown_css(colors, True), "#ffffff"))
+        browser.show()
+        QApplication.processEvents()
+
+        rect, columns, rows = browser.table_shapes()[0]
+        self.assertEqual((len(columns), len(rows)), (1, 2))
+        x = int(rect.center().x())
+        self.assertIsNone(browser.table_row_at(QPoint(x, int(rect.top()) + 5)))
+        first = browser.table_row_at(QPoint(x, int(rows[0]) + 5))
+        second = browser.table_row_at(QPoint(x, int(rows[1]) + 5))
+        self.assertLess(first.top(), second.top())
+        self.assertIsNone(browser.table_row_at(QPoint(x, int(rect.bottom()) + 20)))
 
 
 if __name__ == "__main__":

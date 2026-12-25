@@ -96,44 +96,23 @@ def markdown_converter():
     return _converters.markdown
 
 
-def convert_markdown(source, css, row_color, code_color, is_dark=False):
+def convert_markdown(source, css, code_color, is_dark=False):
     try:
         converter = markdown_converter().reset()
         converter.diagram_theme = "dark" if is_dark else "default"
         # Pygments ends a block's code with a newline, which Qt's rich text
         # draws as an empty last line
         body = converter.convert(source).replace("\n</code></pre>", "</code></pre>")
-        body = style_copy_links(shade_table_rows(body, row_color), code_color)
+        # Spacing between cells is only removable as an attribute
+        body = body.replace("<table>", '<table cellspacing="0">')
+        body = style_copy_links(body, code_color)
     except Exception as error:
         body = (f"<h1>Error rendering markdown</h1><p>{html.escape(str(error))}</p>"
                 f"<pre>{html.escape(source)}</pre>")
     return css + body
 
 
-BODY = re.compile(r"<tbody>(.*?)</tbody>", re.DOTALL | re.IGNORECASE)
-ROW = re.compile(r"<tr[^>]*>.*?</tr>", re.DOTALL | re.IGNORECASE)
-CELL = re.compile(r"<td(?=[\s>])", re.IGNORECASE)
-
 COPY_LINK = re.compile(r'<a href="copy:', re.IGNORECASE)
-
-
-def shade_table_rows(html, color):
-    """Give every second body row of each table a tinted background."""
-
-    def shade_body(match):
-        rows = []
-        last = 0
-        for index, row in enumerate(ROW.finditer(match.group(1))):
-            rows.append(match.group(1)[last:row.start()])
-            text = row.group(0)
-            if index % 2 == 1:
-                text = CELL.sub(f'<td style="background-color: {color};"', text)
-            rows.append(text)
-            last = row.end()
-        rows.append(match.group(1)[last:])
-        return "<tbody>" + "".join(rows) + "</tbody>"
-
-    return BODY.sub(shade_body, html)
 
 
 def style_copy_links(html, color):

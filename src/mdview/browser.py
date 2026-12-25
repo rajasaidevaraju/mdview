@@ -68,6 +68,7 @@ STRAY_WIDTH = 6
 # Qt's rich text ignores border-radius, so table corners are painted over
 TABLE_RADIUS = 8
 TABLE_BORDER = 2
+HOVER_ROW_ALPHA = 12
 
 # Qt's rich text ignores the body's padding, max-width and auto margins, so
 # the reading column is made from viewport margins: at least GUTTER on each
@@ -247,7 +248,9 @@ class MarkdownBrowser(QTextBrowser):
         self.marker_color = None
         self.bullet_color = None
         self.table_colors = None
-        self._table_rects = None
+        self.table_line_colors = None
+        self._tables_drawn = None
+        self._hover_row = None
         self.heading_colors = None
         self._heading_rules = None
         self._bullets = None
@@ -749,6 +752,7 @@ class MarkdownBrowser(QTextBrowser):
                 return
             pos = event.position().toPoint()
             self._set_hover_code(self.code_block_at(pos))
+            self._set_hover_row(self.table_row_at(pos))
             on_button = self.copy_button_at(pos) is not None
             if on_button != self._over_button:
                 # The button is lit while the pointer is on it
@@ -803,6 +807,7 @@ class MarkdownBrowser(QTextBrowser):
     def _clear_hover(self):
         self._set_code_highlight(None)
         self._set_hover_code(None)
+        self._set_hover_row(None)
         QToolTip.hideText()
 
     # --- Code blocks ---
@@ -1115,9 +1120,13 @@ class MarkdownBrowser(QTextBrowser):
         copied.setData("text/markdown", whole.toMarkdown().encode())
         return copied
 
-    def apply_table_colors(self, background, border):
-        """The page colour and outline the rounded table corners are drawn in."""
+    def apply_table_colors(self, background, border, column_line=None,
+                           row_line=None, hover=None):
+        """The page colour and outline the rounded table corners are drawn in,
+        and the lines and row highlight inside the table."""
         self.table_colors = (QColor(background), QColor(border))
+        self.table_line_colors = (QColor(column_line or border), QColor(row_line or border),
+                                  QColor(hover or border))
         viewport = self.viewport()
         if viewport is not None:
             viewport.update()
@@ -1146,8 +1155,9 @@ class MarkdownBrowser(QTextBrowser):
             yield from self._tables(child)
 
     @staticmethod
-    def _table_rect(table, layout):
-        """The table's outer border box, in document coordinates.
+    def _table_shape(table, layout):
+        """The table's outer border box, the x of each line between columns and
+        the y of each line between rows, in document coordinates.
 
         Built from the edge cells' text: frameBoundingRect reports the first
         cell's content position and counts the margins, not the drawn box.
@@ -1155,7 +1165,8 @@ class MarkdownBrowser(QTextBrowser):
         rows, columns = table.rows(), table.columns()
         if not rows or not columns:
             return None
-        border = table.format().border()
+        # Room for the outline painted around the cells
+        border = TABLE_BORDER
 
         def edges(cell):
             fmt = cell.format().toTableCellFormat()
@@ -1164,17 +1175,20 @@ class MarkdownBrowser(QTextBrowser):
             return (first.left() - fmt.leftPadding(), first.top() - fmt.topPadding(),
                     last.right() + fmt.rightPadding(), last.bottom() + fmt.bottomPadding())
 
-        first = [edges(table.cellAt(0, c)) for c in range(columns)]
-        last = [edges(table.cellAt(rows - 1, c)) for c in range(columns)]
-        left = min(e[0] for e in first)
-        top = min(e[1] for e in first)
-        right = max(e[2] for e in first)
-        bottom = max(e[3] for e in last)
-        return QRectF(left - border, top - border,
+        cells = [[edges(table.cellAt(r, c)) for c in range(columns)] for r in range(rows)]
+        left = min(e[0] for e in cells[0])
+        top = min(e[1] for e in cells[0])
+        right = max(e[2] for e in cells[0])
+        bottom = max(e[3] for e in cells[-1])
+        rect = QRectF(left - border, top - border,
                       right - left + 2 * border, bottom - top + 2 * border)
+        # A row starts where its tallest cell does: shorter cells are centred
+        return (rect, [e[0] for e in cells[0][1:]],
+                [min(e[1] for e in row) for row in cells[1:]])
 
     def _forget_layout(self, *_):
-        self._table_rects = None
+        self._tables_drawn = None
+        self._hover_row = None
         self._heading_rules = None
         self._bullets = None
         self._span_cache = None
@@ -1193,13 +1207,30 @@ class MarkdownBrowser(QTextBrowser):
         super().resizeEvent(event)
         self._fit_diagrams()
 
-    def table_rects(self):
-        if self._table_rects is None:
+    def table_shapes(self):
+        if self._tables_drawn is None:
             layout = self.document().documentLayout()
-            rects = (self._table_rect(table, layout)
-                     for table in self._tables(self.document().rootFrame()))
-            self._table_rects = [rect for rect in rects if rect is not None]
-        return self._table_rects
+            shapes = (self._table_shape(table, layout)
+                      for table in self._tables(self.document().rootFrame()))
+            self._tables_drawn = [shape for shape in shapes if shape is not None]
+        return self._tables_drawn
+
+    def table_row_at(self, pos):
+        """The body row under a viewport position, in document coordinates."""
+        point = QPointF(pos.x() + self.horizontalScrollBar().value(),
+                        pos.y() + self.verticalScrollBar().value())
+        for rect, _, lines in self.table_shapes():
+            if rect.contains(point):
+                edges = lines + [rect.bottom() - TABLE_BORDER]
+                for top, bottom in zip(edges, edges[1:]):
+                    if top <= point.y() < bottom:
+                        return QRectF(rect.left(), top, rect.width(), bottom - top)
+        return None
+
+    def _set_hover_row(self, row):
+        if row != self._hover_row:
+            self._hover_row = row
+            self.viewport().update()
 
     def heading_rules(self):
         """(level, y) of each rule under an h1 or h2, in document coordinates."""
@@ -1284,10 +1315,25 @@ class MarkdownBrowser(QTextBrowser):
         visible = QRectF(self.viewport().rect())
         background, border = self.table_colors
         half = TABLE_BORDER / 2
-        for rect in self.table_rects():
+        column_line, row_line, hover = self.table_line_colors
+        for rect, columns, rows in self.table_shapes():
             rect = rect.translated(*offset)
             if not rect.intersects(visible):
                 continue
+            inner = rect.adjusted(half, half, -half, -half)
+            if self._hover_row is not None:
+                row = self._hover_row.translated(*offset).intersected(inner)
+                if not row.isEmpty():
+                    # Laid over the text, so only a faint tint of the accent
+                    wash = QColor(hover)
+                    wash.setAlpha(HOVER_ROW_ALPHA)
+                    painter.fillRect(row, wash)
+            for y in rows:
+                painter.fillRect(QRectF(inner.left(), round(y + offset[1]), inner.width(), 1),
+                                 row_line)
+            for x in columns:
+                painter.fillRect(QRectF(round(x + offset[0]), inner.top(), 1, inner.height()),
+                                 column_line)
             rounded = QPainterPath()
             rounded.addRoundedRect(rect.adjusted(half, half, -half, -half),
                                    TABLE_RADIUS, TABLE_RADIUS)

@@ -175,7 +175,8 @@ class ArchiveDrawer(QWidget):
         self.preview.apply_heading_colors(colors['table_border'], colors['table_border'])
         self.preview.apply_code_colors(colors['pre_border'], colors['text_muted'],
                                        colors['inline_code_bg'])
-        self.preview.apply_table_colors(colors['html_bg'], table_border_color(is_dark))
+        self.preview.apply_table_colors(colors['html_bg'], table_border_color(is_dark),
+            *(colors[key] for key in ('table_border', 'table_row_line', 'accent')))
         ratio = self.devicePixelRatioF()
         self.header_icon.setPixmap(svg_pixmap("archive", colors['accent'], 17, ratio))
         self.close_btn.setIcon(svg_icon("cancel", colors['text_main'], 15))
@@ -281,14 +282,13 @@ class ArchiveDrawer(QWidget):
             return
         self.list.setCurrentItem(item)
         name = item.data(Qt.ItemDataRole.UserRole)
-        title = display_title(name)
         menu = ContextMenu(self)
         muted = self.is_dark and '#9aa5b1' or '#5d6d7e'
-        restore = menu.addAction(f"Unarchive “{title}”")
+        restore = menu.addAction("Unarchive")
         restore.setIcon(svg_icon("unarchive", muted, 15))
         restore.triggered.connect(lambda: self.unarchive(name))
         menu.addSeparator()
-        delete = menu.addAction(f"Delete “{title}”…\tDel")
+        delete = menu.addAction("Delete…\tDel")
         delete.setIcon(svg_icon("discard", self.danger_color(), 15))
         delete.triggered.connect(lambda: self.delete_requested.emit(name))
         menu.exec(self.list.viewport().mapToGlobal(position))

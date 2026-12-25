@@ -8,10 +8,10 @@ them, says which one was picked, and turns a drag into a move request.
 
 import os
 
-from PyQt6.QtCore import (QElapsedTimer, QEvent, QItemSelection, QItemSelectionModel, QMimeData,
+from PyQt6.QtCore import (QPersistentModelIndex, QElapsedTimer, QEvent, QItemSelection, QItemSelectionModel, QMimeData,
                           QModelIndex, QPoint, QRect, QRectF, QSize, Qt, QTimer, pyqtSignal)
 from PyQt6.QtGui import QColor, QDrag, QFont, QFontMetrics, QIcon, QPainter, QPen, QPixmap
-from PyQt6.QtWidgets import (QAbstractItemView, QApplication, QFrame, QHBoxLayout, QLabel,
+from PyQt6.QtWidgets import (QTreeWidgetItemIterator, QLineEdit, QAbstractItemView, QApplication, QFrame, QHBoxLayout, QLabel,
                              QStyle, QStyledItemDelegate, QToolButton, QToolTip,
                              QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
@@ -125,14 +125,22 @@ class RowDelegate(QStyledItemDelegate):
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         fill = None
+        # The row a menu is open on, outlined; the selection stays where it was
+        in_menu = (not selected and self.tree.menu_index is not None
+                   and self.tree.menu_index == QPersistentModelIndex(index))
         if selected:
             fill = colors.get('list_selected')
-        elif hovered:
+        elif hovered or in_menu:
             fill = colors.get('list_hover')
         if fill:
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(QColor(fill))
             painter.drawRoundedRect(QRectF(rect), ROW_RADIUS, ROW_RADIUS)
+        if in_menu:
+            painter.setPen(QPen(QColor(colors.get('accent', '#0078d4')), 1))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRoundedRect(QRectF(rect).adjusted(0.5, 0.5, -0.5, -0.5),
+                                    ROW_RADIUS, ROW_RADIUS)
         if selected:
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(QColor(colors.get('accent', '#0078d4')))
@@ -199,6 +207,7 @@ class ExplorerTree(QTreeWidget):
         self.setRootIsDecorated(False)
         self.setIndentation(16)
         self.setIconSize(QSize(ICON_SIZE, ICON_SIZE))
+        self.menu_index = None
         self.setItemDelegate(RowDelegate(self))
         self.setMouseTracking(True)
         self.setUniformRowHeights(True)
@@ -251,7 +260,8 @@ class ExplorerTree(QTreeWidget):
         Those in a folder closed since are left out: nothing should happen to
         a document that can't be seen to be selected."""
         items = [item for item in self.selectedItems()
-                 if item.data(0, KIND) == DOCUMENT and shown_row(item) is item]
+                 if item.data(0, KIND) == DOCUMENT and shown_row(item) is item
+                 and not item.isHidden()]
         if len(items) < 2:
             return []
         return sorted(items, key=lambda item: self.visualItemRect(item).top())
@@ -265,6 +275,9 @@ class ExplorerTree(QTreeWidget):
         return item.data(0, PAYLOAD)
 
     def mouseDoubleClickEvent(self, event):
+        if event.button() == Qt.MouseButton.RightButton:
+            event.accept()
+            return
         self.extending = extends(event)
         super().mouseDoubleClickEvent(event)
         self.extending = False
@@ -273,6 +286,11 @@ class ExplorerTree(QTreeWidget):
             self._since_double.start()
 
     def mousePressEvent(self, event):
+        # A right-click only asks for the menu: the base class would make the
+        # row current, which opens the document
+        if event.button() == Qt.MouseButton.RightButton:
+            event.accept()
+            return
         self.extending = extends(event)
         super().mousePressEvent(event)
         self.extending = False
@@ -288,6 +306,9 @@ class ExplorerTree(QTreeWidget):
         self.extending = False
 
     def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.RightButton:
+            event.accept()
+            return
         self.extending = extends(event)
         super().mouseReleaseEvent(event)
         self.extending = False
@@ -607,6 +628,25 @@ class DocExplorer(QFrame):
         header_layout.addWidget(self.actions)
         layout.addWidget(header)
 
+        # Narrows the tree to the names holding what is typed
+        holder = QWidget()
+        holder_layout = QHBoxLayout(holder)
+        holder_layout.setContentsMargins(8, 0, 8, 8)
+        self.filter = QLineEdit()
+        self.filter.setObjectName("explorerFilter")
+        self.filter.setPlaceholderText("Filter files and folders")
+        self.filter.setClearButtonEnabled(True)
+        self.search_mark = self.filter.addAction(QIcon(), QLineEdit.ActionPosition.LeadingPosition)
+        self.filter.textChanged.connect(lambda _: self.apply_filter())
+        self.filter.returnPressed.connect(self._open_first_match)
+        self.filter.installEventFilter(self)
+        holder_layout.addWidget(self.filter)
+        layout.addWidget(holder)
+        self.no_match = QLabel("No matching files")
+        self.no_match.setObjectName("explorerNoMatch")
+        self.no_match.hide()
+        layout.addWidget(self.no_match)
+
         self.tree = ExplorerTree()
         self.tree.currentItemChanged.connect(self._current_changed)
         self.tree.itemClicked.connect(self._clicked)
@@ -614,6 +654,66 @@ class DocExplorer(QFrame):
         self.tree.itemExpanded.connect(lambda item: self._expansion(item, True))
         self.tree.itemCollapsed.connect(lambda item: self._expansion(item, False))
         layout.addWidget(self.tree, 1)
+
+    # --- Filtering ---
+
+    def query(self):
+        return self.filter.text().strip().lower()
+
+    def focus_filter(self):
+        self.filter.setFocus()
+        self.filter.selectAll()
+
+    def apply_filter(self):
+        """Show what matches, the folders leading to it, and all that is in a
+        folder whose name matches. With nothing typed, the tree as it was."""
+        query = self.query()
+
+        def visit(parent, named):
+            any_shown = False
+            for row in range(parent.childCount()):
+                item = parent.child(row)
+                if item.data(0, KIND) == FOLDER:
+                    rel = item.data(0, PAYLOAD)
+                    inside = named or query in os.path.basename(rel).lower()
+                    shown = visit(item, inside) or inside
+                    item.setExpanded(shown if query else rel in self.expanded)
+                else:
+                    tab = item.data(0, PAYLOAD)
+                    file_name = os.path.basename(tab.file_path or "")
+                    shown = (named or query in tab.title.lower()
+                             or query in file_name.lower())
+                item.setHidden(not shown)
+                if not shown:
+                    item.setSelected(False)
+                any_shown = any_shown or shown
+            return any_shown
+
+        # Folders opened to show a match are not remembered as open
+        quiet, self._quiet = self._quiet, True
+        try:
+            found = visit(self.tree.invisibleRootItem(), False)
+        finally:
+            self._quiet = quiet
+        self.no_match.setVisible(bool(query) and not found)
+
+    def _open_first_match(self):
+        if not self.query():
+            return
+        iterator = QTreeWidgetItemIterator(self.tree)
+        while (item := iterator.value()) is not None:
+            if item.data(0, KIND) == DOCUMENT and not item.isHidden():
+                self.activated.emit(item.data(0, PAYLOAD))
+                return
+            iterator += 1
+
+    def eventFilter(self, watched, event):
+        if (watched is self.filter and event.type() == QEvent.Type.KeyPress
+                and event.key() == Qt.Key.Key_Escape):
+            self.filter.clear()
+            self.tree.setFocus()
+            return True
+        return super().eventFilter(watched, event)
 
     def _header_button(self, tooltip, slot):
         button = QToolButton()
@@ -642,6 +742,7 @@ class DocExplorer(QFrame):
         self.new_doc_btn.setIcon(svg_icon("file-plus", muted, 15))
         self.new_folder_btn.setIcon(svg_icon("folder-plus", muted, 15))
         self.collapse_btn.setIcon(svg_icon("chevrons-down-up", muted, 15))
+        self.search_mark.setIcon(svg_icon("search", muted, 15))
         self.tree.colors = colors
         for item in self._folder_items.values():
             self._folder_icon(item)
@@ -649,6 +750,9 @@ class DocExplorer(QFrame):
             self._doc_icon(item)
 
     def set_folder_name(self, name):
+        # A filter belongs to the folder it was typed for
+        if self.title.text() != (name or "Explorer"):
+            self.filter.clear()
         self.title.setText(name or "Explorer")
         self.title.setToolTip(name or "")
 
@@ -683,10 +787,16 @@ class DocExplorer(QFrame):
             unsaved = 0
             for rel, tab in documents:
                 if rel is None:
-                    item = QTreeWidgetItem()
-                    root.insertChild(unsaved, item)
-                    unsaved += 1
-                    folder = ""
+                    # Never saved: listed where it was made, ahead of that
+                    # folder's files, or else at the very top
+                    folder = getattr(tab, "save_folder", "") or ""
+                    if folder in self._folder_items:
+                        item = QTreeWidgetItem(self._folder_items[folder])
+                    else:
+                        folder = ""
+                        item = QTreeWidgetItem()
+                        root.insertChild(unsaved, item)
+                        unsaved += 1
                     flags = item.flags() & ~Qt.ItemFlag.ItemIsDragEnabled
                 else:
                     folder = parent_folder(rel)
@@ -703,6 +813,8 @@ class DocExplorer(QFrame):
                 self._folder_icon(item)
         finally:
             self._quiet = False
+        if self.query():
+            self.apply_filter()
         item = self._doc_items.get(id(current)) if current is not None else None
         if item is None:
             return
@@ -805,7 +917,9 @@ class DocExplorer(QFrame):
         """The one row picked. The current row can be another one, after a
         Ctrl+click took it out of the selection."""
         items = self.tree.selectedItems()
-        return items[0] if len(items) == 1 else self.tree.currentItem()
+        item = items[0] if len(items) == 1 else self.tree.currentItem()
+        # Never act on a row the filter has hidden
+        return None if item is None or item.isHidden() else item
 
     def selected_tabs(self):
         """The documents selected, top to bottom, if there are several."""

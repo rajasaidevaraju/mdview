@@ -6,7 +6,7 @@ import os
 from urllib.parse import quote
 
 from PyQt6 import sip
-from PyQt6.QtCore import (QEasingCurve, QEvent, QFile, QObject, QPropertyAnimation, Qt,
+from PyQt6.QtCore import (QPersistentModelIndex, QEasingCurve, QEvent, QFile, QObject, QPropertyAnimation, Qt,
                           QSettings, QSize, QTimer, QUrl)
 from PyQt6.QtGui import QDesktopServices, QGuiApplication, QIcon, QKeySequence, QShortcut
 from PyQt6.QtWidgets import (QApplication, QFileDialog, QGraphicsOpacityEffect,
@@ -1469,6 +1469,11 @@ class MarkdownViewer(QMainWindow):
             self.toggle_explorer()
         self.explorer.tree.setFocus()
 
+    def filter_explorer(self):
+        self.focus_explorer()
+        if not self.single_file and self.docs_path:
+            self.explorer.focus_filter()
+
     def save_explorer_width(self, *_):
         if self.explorer.isVisible():
             self.settings.setValue("explorer_width", self.sidebar_split.sizes()[0])
@@ -1583,7 +1588,7 @@ class MarkdownViewer(QMainWindow):
                 copy_path.triggered.connect(
                     lambda: self.copy_path(self.folder_path(folder), item, "Folder path copied"))
                 menu.addSeparator()
-                delete = menu.addAction(f"Delete folder “{os.path.basename(folder)}”…\tDel")
+                delete = menu.addAction("Delete folder…\tDel")
                 delete.setIcon(svg_icon("discard", danger, 15))
                 delete.triggered.connect(lambda: self.delete_folder(folder))
             else:
@@ -1598,10 +1603,15 @@ class MarkdownViewer(QMainWindow):
                  else "Show archived documents") + f"\t{DRAWER_SHORTCUT}")
             browse.setIcon(svg_icon("unarchive", muted, 15))
             browse.triggered.connect(self.toggle_archive)
+        index = tree.indexAt(position)
+        tree.menu_index = QPersistentModelIndex(index) if index.isValid() else None
+        tree.viewport().update()
         menu.exec(tree.viewport().mapToGlobal(position))
+        tree.menu_index = None
+        tree.viewport().update()
 
     def add_document_actions(self, menu, tab, item, muted, danger):
-        rename = menu.addAction(f"Rename “{tab.title}”\t{RENAME_SHORTCUT}")
+        rename = menu.addAction(f"Rename\t{RENAME_SHORTCUT}")
         rename.setIcon(svg_icon("edit", muted, 15))
         rename.triggered.connect(lambda: self.rename_tab(tab))
         if tab.file_path is None:
@@ -1610,11 +1620,11 @@ class MarkdownViewer(QMainWindow):
             close.triggered.connect(lambda: self.close_tab(tab))
             return
         starred = self.is_starred(tab)
-        star = menu.addAction(f"{'Unstar' if starred else 'Star'} “{tab.title}”\tTriple-click")
+        star = menu.addAction(f"{'Unstar' if starred else 'Star'}\tTriple-click")
         star.setIcon(svg_icon("star-filled" if starred else "star",
                               self.colors['star'] if starred else muted, 15))
         star.triggered.connect(lambda: self.toggle_star(tab))
-        archive = menu.addAction(f"Archive “{tab.title}”\t{ARCHIVE_SHORTCUT}")
+        archive = menu.addAction(f"Archive\t{ARCHIVE_SHORTCUT}")
         archive.setIcon(svg_icon("archive", muted, 15))
         archive.triggered.connect(lambda: self.archive_tab(tab))
         copy_path = menu.addAction("Copy file path")
@@ -1622,7 +1632,7 @@ class MarkdownViewer(QMainWindow):
         copy_path.triggered.connect(
             lambda: self.copy_path(tab.file_path, item, "File path copied"))
         menu.addSeparator()
-        delete = menu.addAction(f"Delete “{tab.title}”…\tDel")
+        delete = menu.addAction("Delete…\tDel")
         delete.setIcon(svg_icon("discard", danger, 15))
         delete.triggered.connect(lambda: self.delete_tab(tab))
 
@@ -1897,6 +1907,7 @@ class MarkdownViewer(QMainWindow):
         if not self.single_file:
             self.follow_document_order(self.relpath(old), self.relpath(new))
             self.follow_stars(self.relpath(old), self.relpath(new))
+            self.follow_new_documents(self.relpath(old), self.relpath(new))
 
         for tab in moving:
             old_path = tab.file_path
@@ -1921,6 +1932,13 @@ class MarkdownViewer(QMainWindow):
             # Reopen on it, at its new path
             self.save_last_tab(self.tabs.indexOf(current))
         return True
+
+    def follow_new_documents(self, old, new):
+        """Never-saved documents stay with their folder when it moves."""
+        for tab in self.document_tabs():
+            folder = getattr(tab, "save_folder", "")
+            if tab.file_path is None and (folder == old or folder.startswith(old + "/")):
+                tab.save_folder = new + folder[len(old):]
 
     # --- Rename ---
 
@@ -2257,7 +2275,7 @@ class MarkdownViewer(QMainWindow):
         return convert_markdown(md_content, *self.render_options())
 
     def render_options(self):
-        return self.get_html_style(), self.colors['table_row_even'], self.colors['code_text'], self.is_dark
+        return self.get_html_style(), self.colors['code_text'], self.is_dark
 
     def get_html_style(self):
         if self._html_style is None:

@@ -354,6 +354,64 @@ class ExplorerTests(unittest.TestCase):
         return sorted(window.relpath(t.file_path) for t in window.document_tabs()
                       if window.explorer.item_for_tab(t).data(0, STARRED))
 
+    def test_right_click_leaves_the_open_document_alone(self):
+        self.window.show()
+        self.click("A.md", 1)
+        explorer = self.window.explorer
+        tree = explorer.tree
+        shown = self.window.tabs.currentWidget()
+        row = tree.visualItemRect(explorer.item_for_tab(self.tab("b.md"))).center()
+        QTest.mouseClick(tree.viewport(), Qt.MouseButton.RightButton, pos=row)
+        QTest.mouseDClick(tree.viewport(), Qt.MouseButton.RightButton, pos=row)
+        self.assertIs(self.window.tabs.currentWidget(), shown)
+        self.assertIs(tree.currentItem(), explorer.item_for_tab(self.tab("A.md")))
+
+    def test_filter_narrows_the_tree_and_leaves_folders_as_they_were(self):
+        explorer = self.window.explorer
+        opened = set(explorer.expanded)
+
+        def shown(rel):
+            item = explorer.item_for_tab(self.tab(rel))
+            while item is not None:
+                if item.isHidden():
+                    return False
+                item = item.parent()
+            return True
+
+        explorer.filter.setText("SETUP")
+        self.assertTrue(shown("guides/setup.md"))
+        self.assertFalse(shown("b.md"))
+        self.assertFalse(shown("guides/deep/notes.md"))
+        self.assertEqual(explorer.expanded, opened)
+        # A folder's name brings everything in it
+        explorer.filter.setText("guides")
+        self.assertTrue(shown("guides/deep/notes.md"))
+        self.assertFalse(shown("b.md"))
+        explorer.filter.setText("")
+        self.assertTrue(shown("b.md"))
+        for rel in ("guides", "guides/deep", "Zeta"):
+            self.assertEqual(explorer.item_for_folder(rel).isExpanded(), rel in opened, rel)
+
+    def test_a_new_document_is_listed_in_its_folder(self):
+        window = self.window
+        explorer = window.explorer
+        window.new_document("guides")
+        tab = window.current_tab()
+        item = explorer.item_for_tab(tab)
+        folder = explorer.item_for_folder("guides")
+        self.assertIs(item.parent(), folder)
+        self.assertTrue(folder.isExpanded())
+        self.assertEqual(explorer.current_folder(), "guides")
+        # A renamed folder takes it along
+        window.move_item(FOLDER, "guides", "Zeta")
+        self.assertIs(explorer.item_for_tab(tab).parent(),
+                      explorer.item_for_folder("Zeta/guides"))
+        # At the top level it still goes above everything
+        window.new_document("")
+        top = explorer.item_for_tab(window.current_tab())
+        self.assertIsNone(top.parent())
+        self.assertEqual(explorer.tree.indexOfTopLevelItem(top), 0)
+
     def test_triple_click_stars_and_unstars(self):
         self.window.show()
         self.click("b.md", 2)
